@@ -8,19 +8,14 @@ A fog volume around the scene: a RenderMan volume box (Maya renderBox, what RfM'
 parameters are plain values, no input connection: Pixar's advice for constant fog
 (a connected density makes RenderMan treat the volume as a pattern).
 
-Two modes:
-
-  Outdoor haze         set by the visibility distance V, physically based. The
-                       extinction follows Koschmieder's law, sigma = 3.912 / V (the
-                       distance where a black object keeps 2 % of its contrast),
-                       written to Density Float per scene unit, with the scene scale
-                       (meters per Maya centimeter).
-  Interior dense fog   set by eye: PxrVolume's own Extinction Distance, the distance
-                       at which the fog reaches full opacity (Pixar's definition).
+One setting, the visibility distance V, from a smoky room (a few meters) to a clear
+sky (tens of km). The extinction follows Koschmieder's law, sigma = 3.912 / V (the
+distance where a black object keeps 2 % of its contrast), written to Density Float
+per scene unit with the scene scale (meters per Maya centimeter).
 
     PxrVolume_atmosphere       the box (transform + renderBox shape); the settings are
-                               stored on the shape (atmosphereMode, visibilityKm,
-                               extinctionMeters, metersPerUnit) and pushed by the tab
+                               stored on the shape (visibilityKm, metersPerUnit) and
+                               pushed by the tab
     PxrVolume_atmosphereMat    its PxrVolume
 
 Author: Julien Duval (MIT). Developed with the assistance of Claude (Anthropic).
@@ -33,18 +28,13 @@ import math
 # --------------------------------------------------------------------------- #
 
 KOSCHMIEDER = math.log(50.0)   # 3.912 = -ln(0.02): contrast threshold of the eye, 2 %
-OUTDOOR, INTERIOR = 0, 1
-MODES = ("Outdoor haze", "Interior dense fog")
 DEFAULT_VISIBILITY_KM = 10.0
-MIN_VISIBILITY_KM = 0.01
+MIN_VISIBILITY_KM = 0.001      # 1 m
 MAX_VISIBILITY_KM = 300.0
-VISIBILITY_PRESETS = (("Very clear", 50.0), ("Clear", 20.0), ("Light haze", 10.0),
-                      ("Haze", 5.0), ("Thick haze", 2.0), ("Mist", 1.0), ("Fog", 0.2))
-DEFAULT_EXTINCTION_M = 20.0    # interior: distance to full opacity, meters
-MIN_EXTINCTION_M = 0.05
-MAX_EXTINCTION_M = 10000.0
-EXTINCTION_PRESETS = (("Light", 50.0), ("Medium", 20.0), ("Dense", 8.0), ("Very dense", 3.0))
-DEFAULT_ANISOTROPY = (0.7, 0.4)     # per mode: aerosols scatter forward; interior reads beams better lower
+VISIBILITY_PRESETS = (("Very dense fog", 0.005), ("Dense fog", 0.015), ("Fog", 0.05), ("Light fog", 0.2),
+                      ("Mist", 1.0), ("Haze", 5.0), ("Light haze", 10.0), ("Clear", 20.0),
+                      ("Very clear", 50.0))
+DEFAULT_ANISOTROPY = 0.7       # aerosols and droplets scatter forward
 DEFAULT_ALBEDO = (0.95, 0.95, 0.95)
 # Fog color = PxrVolume Diffuse Color, the albedo (share of the light scattered, not
 # absorbed), in the rendering space. Water droplets barely absorb; dust and smoke do.
@@ -62,6 +52,7 @@ SCALE_PRESETS = (("1 cm = 1 mm (miniature)", 0.001), ("Real scale (1 cm = 1 cm)"
 # lit with the light behind the camera.
 ANISOTROPY_PRESETS = (("Isotropic", 0.0, 0.0, 0.0), ("Smoke", 0.2, 0.0, 0.0), ("Interior haze", 0.4, 0.0, 0.0),
                       ("Haze", 0.7, 0.0, 0.0), ("Fog, mist", 0.85, 0.0, 0.0), ("Fog, two lobes", 0.8, -0.3, 0.2))
+EQUIANGULAR = 0.5              # PxrVolume default: for lights inside the volume
 FIT_PADDING = 0.05             # box margin around the scene, share of its size
 
 
@@ -80,14 +71,9 @@ def contrast_lost(sigma, distance):
     return 1.0 - math.exp(-sigma * max(distance, 0.0))
 
 
-def outdoor_density(visibility_km, meters_per_unit):
+def density(visibility_km, meters_per_unit):
     """PxrVolume Density Float (per scene unit, Maya centimeter) for a visibility."""
     return extinction(visibility_km * 1000.0) * meters_per_unit
-
-
-def interior_distance(extinction_m, meters_per_unit):
-    """PxrVolume Extinction Distance (scene units) for a distance in meters."""
-    return extinction_m / meters_per_unit
 
 
 def format_distance(meters):
@@ -100,6 +86,21 @@ def format_distance(meters):
     return "%.3g cm" % (meters * 100.0)
 
 
+def parse_distance(text):
+    """'200', '200 m', '1.5 km', '80cm' -> meters (a bare number is meters), or None."""
+    t = text.strip().lower().replace(",", ".").replace(" ", "")
+    for unit, factor in (("km", 1000.0), ("cm", 0.01), ("mm", 0.001), ("m", 1.0)):
+        if t.endswith(unit):
+            t, scale = t[:-len(unit)], factor
+            break
+    else:
+        scale = 1.0
+    try:
+        return float(t) * scale
+    except ValueError:
+        return None
+
+
 # --------------------------------------------------------------------------- #
 #  Maya rig
 # --------------------------------------------------------------------------- #
@@ -108,14 +109,16 @@ ATMO_NAME = "PxrVolume_atmosphere"
 MAT_SUFFIX = "Mat"
 OLD_EXPR_SUFFIX = "_pbAtmoExpression"     # first version: removed when met
 _BOX_TYPE = "renderBox"
-MODE_ATTR = "atmosphereMode"
 VIS_ATTR = "visibilityKm"
-EXT_ATTR = "extinctionMeters"
 MPU_ATTR = "metersPerUnit"
 SPAN_ATTR = "pbBoxSpan"        # hidden: box edge (cm) = size * scale * span
-MAT_ATTR = "pbAtmoMaterial"    # message from the PxrVolume
+MAT_ATTR = "pbAtmoMaterial"    # message from the PxrVolume: marks an atmosphere
+OLD_ATTRS = ("atmosphereMode", "extinctionMeters", "fogAmount", "lightPenetration")   # earlier versions
 _CM_PER_UNIT = {"mm": 0.1, "cm": 1.0, "m": 100.0, "km": 100000.0, "in": 2.54, "ft": 30.48, "yd": 91.44}
 _GEOMETRY = ("mesh", "nurbsSurface", "subdiv", "gpuCache")
+# lights that can sit inside the fog (local lights); distant and dome lights are outside
+LOCAL_LIGHTS = ("PxrRectLight", "PxrSphereLight", "PxrDiskLight", "PxrCylinderLight", "PxrMeshLight",
+                "pointLight", "spotLight", "areaLight", "volumeLight")
 
 
 def _cmds():
@@ -141,7 +144,7 @@ def _shape(node):
     else:
         shapes = cmds.listRelatives(node, shapes=True, type=_BOX_TYPE, fullPath=True) or []
         shape = shapes[0] if shapes else None
-    return shape if shape and _has(shape, MODE_ATTR) else None
+    return shape if shape and _has(shape, MAT_ATTR) else None
 
 
 def _transform(shape):
@@ -154,7 +157,7 @@ def is_atmosphere(node):
 
 def list_atmospheres():
     cmds = _cmds()
-    return [_short(_transform(s)) for s in cmds.ls(type=_BOX_TYPE, long=True) or [] if _has(s, MODE_ATTR)]
+    return [_short(_transform(s)) for s in cmds.ls(type=_BOX_TYPE, long=True) or [] if _has(s, MAT_ATTR)]
 
 
 def material(node):
@@ -189,9 +192,7 @@ def settings(node):
     cmds = _cmds()
     shape = _shape(node)
     mat = material(shape)
-    s = dict(mode=int(_get(shape, MODE_ATTR, OUTDOOR)),
-             visibility_km=_get(shape, VIS_ATTR, DEFAULT_VISIBILITY_KM),
-             extinction_m=_get(shape, EXT_ATTR, DEFAULT_EXTINCTION_M),
+    s = dict(visibility_km=_get(shape, VIS_ATTR, DEFAULT_VISIBILITY_KM),
              meters_per_unit=_get(shape, MPU_ATTR, DEFAULT_METERS_PER_UNIT),
              length=box_length(shape))
     if mat:
@@ -200,18 +201,15 @@ def settings(node):
                  anisotropy=cmds.getAttr(mat + ".anisotropy"),
                  anisotropy2=cmds.getAttr(mat + ".anisotropy2"),
                  blend=cmds.getAttr(mat + ".blendFactor"),
-                 multi_scatter=bool(cmds.getAttr(mat + ".multiScatter")))
+                 multi_scatter=bool(cmds.getAttr(mat + ".multiScatter")),
+                 lights_inside=cmds.getAttr(mat + ".equiangularWeight") > 0)
     return s
 
 
 def _add_attrs(shape):
     """Storage of the tab's settings on the shape (pushed to the PxrVolume by the tab)."""
     cmds = _cmds()
-    if not _has(shape, MODE_ATTR):
-        cmds.addAttr(shape, longName=MODE_ATTR, niceName="Atmosphere Mode", attributeType="enum",
-                     enumName=":".join(MODES), defaultValue=OUTDOOR)
     for attr, nice, default, lo in ((VIS_ATTR, "Visibility (km)", DEFAULT_VISIBILITY_KM, MIN_VISIBILITY_KM),
-                                    (EXT_ATTR, "Extinction Distance (m)", DEFAULT_EXTINCTION_M, MIN_EXTINCTION_M),
                                     (MPU_ATTR, "Meters Per Unit", DEFAULT_METERS_PER_UNIT, 1e-6)):
         if not _has(shape, attr):
             cmds.addAttr(shape, longName=attr, niceName=nice, attributeType="double",
@@ -222,23 +220,22 @@ def _add_attrs(shape):
         cmds.addAttr(shape, longName=MAT_ATTR, attributeType="message")
 
 
-def _clean_old(shape, mat):
-    """First version: an expression drove densityFloat / shadowDensityMultiplier. Remove it,
-    so the PxrVolume has no input connection (homogeneous), and restore the shadow density."""
+def _upgrade(shape, mat):
+    """Earlier versions: an expression drove the density (removed, the shadow density
+    restored); an interior mode used the Extinction Distance (taken as the visibility, the
+    distance where the fog closes up); their attributes are deleted."""
     cmds = _cmds()
-    found = False
     for plug in ("densityFloat", "shadowDensityMultiplier"):
         for e in cmds.listConnections(mat + "." + plug, source=True, destination=False) or []:
             if OLD_EXPR_SUFFIX in e and cmds.objExists(e):
                 cmds.delete(e)
-                found = True
-    if found:
-        cmds.setAttr(mat + ".shadowDensityMultiplier", 1.0)
-    for attr in ("fogAmount", "lightPenetration"):          # its settings, no longer used
+                cmds.setAttr(mat + ".shadowDensityMultiplier", 1.0)
+    if _get(shape, "atmosphereMode", 0) == 1 and _has(shape, "extinctionMeters"):
+        cmds.setAttr(shape + "." + VIS_ATTR, max(cmds.getAttr(shape + ".extinctionMeters") / 1000.0,
+                                                 MIN_VISIBILITY_KM))
+    for attr in OLD_ATTRS:
         if _has(shape, attr):
             cmds.deleteAttr(shape + "." + attr)
-            found = True
-    return found
 
 
 def _apply(shape):
@@ -247,15 +244,28 @@ def _apply(shape):
     mat = material(shape)
     if not mat:
         return
-    _clean_old(shape, mat)
+    _upgrade(shape, mat)
     s = settings(shape)
-    if s["mode"] == OUTDOOR:
+    if cmds.getAttr(mat + ".extinctionDistance"):
         cmds.setAttr(mat + ".extinctionDistance", 0.0)          # > 0 would override the density
-        cmds.setAttr(mat + ".densityFloat", outdoor_density(s["visibility_km"], s["meters_per_unit"]))
-        cmds.setAttr(mat + ".equiangularWeight", 0.0)   # lights outside the volume: Pixar's advice
-    else:
-        cmds.setAttr(mat + ".extinctionDistance", interior_distance(s["extinction_m"], s["meters_per_unit"]))
-        cmds.setAttr(mat + ".equiangularWeight", 0.5)   # lights inside: keep the default
+    cmds.setAttr(mat + ".densityFloat", density(s["visibility_km"], s["meters_per_unit"]))
+
+
+def _box_bounds(tf):
+    bb = _cmds().exactWorldBoundingBox(tf)
+    return bb[:3], bb[3:]
+
+
+def lights_inside(node):
+    """Local lights (rect, sphere, spot...) whose position is inside the box."""
+    cmds = _cmds()
+    lo, hi = _box_bounds(_transform(_shape(node)))
+    found = []
+    for light in cmds.ls(type=list(LOCAL_LIGHTS), long=True) or []:
+        p = cmds.xform(_transform(light), query=True, worldSpace=True, translation=True)
+        if all(lo[i] <= p[i] <= hi[i] for i in range(3)):
+            found.append(_short(_transform(light)))
+    return found
 
 
 def _measure_span(shape):
@@ -264,8 +274,8 @@ def _measure_span(shape):
     cmds = _cmds()
     tf = _transform(shape)
     try:
-        bb = cmds.exactWorldBoundingBox(tf)
-        edge = (bb[3] - bb[0]) * _cm_per_ui_unit()
+        lo, hi = _box_bounds(tf)
+        edge = (hi[0] - lo[0]) * _cm_per_ui_unit()
     except Exception:
         edge = 0.0
     size = cmds.getAttr(shape + ".sizeX") * cmds.getAttr(tf + ".scaleX")
@@ -297,7 +307,7 @@ def scene_bounds(exclude=()):
 
 
 def fit_to_scene(node, padding=FIT_PADDING):
-    """Place and scale the box around the scene (geometry and renderable cameras)."""
+    """Place and scale the box around the scene (geometry and render cameras)."""
     cmds = _cmds()
     shape = _shape(node)
     tf = _transform(shape)
@@ -320,11 +330,11 @@ def fit_to_scene(node, padding=FIT_PADDING):
     return True
 
 
-def create_atmosphere(mode=OUTDOOR, visibility_km=DEFAULT_VISIBILITY_KM, extinction_m=DEFAULT_EXTINCTION_M,
-                      meters_per_unit=DEFAULT_METERS_PER_UNIT, albedo=DEFAULT_ALBEDO, anisotropy=None,
-                      anisotropy2=0.0, blend=0.0,
-                      multi_scatter=False, fit=True):
-    """New atmosphere box with its PxrVolume, fitted to the scene. One undo step."""
+def create_atmosphere(visibility_km=DEFAULT_VISIBILITY_KM, meters_per_unit=DEFAULT_METERS_PER_UNIT,
+                      albedo=DEFAULT_ALBEDO, anisotropy=DEFAULT_ANISOTROPY, anisotropy2=0.0, blend=0.0,
+                      multi_scatter=False, lights=None, fit=True):
+    """New atmosphere box with its PxrVolume, fitted to the scene. lights: lights inside the
+    fog (equiangular sampling); None = found in the box. One undo step."""
     cmds = _cmds()
     cmds.undoInfo(openChunk=True, chunkName="pbAtmo_create")
     try:
@@ -340,20 +350,22 @@ def create_atmosphere(mode=OUTDOOR, visibility_km=DEFAULT_VISIBILITY_KM, extinct
         _measure_span(shape)
         if fit:
             fit_to_scene(shape)
-        update_atmosphere(shape, mode=mode, visibility_km=visibility_km, extinction_m=extinction_m,
-                          meters_per_unit=meters_per_unit, albedo=albedo,
-                          anisotropy=DEFAULT_ANISOTROPY[mode] if anisotropy is None else anisotropy,
-                          anisotropy2=anisotropy2, blend=blend,
-                          multi_scatter=multi_scatter)
+        if lights is None:
+            lights = bool(lights_inside(shape))
+        update_atmosphere(shape, visibility_km=visibility_km, meters_per_unit=meters_per_unit, albedo=albedo,
+                          anisotropy=anisotropy, anisotropy2=anisotropy2, blend=blend,
+                          multi_scatter=multi_scatter, lights=lights)
         cmds.select(tf)
     finally:
         cmds.undoInfo(closeChunk=True)
     return _short(tf)
 
 
-def update_atmosphere(node, mode=None, visibility_km=None, extinction_m=None, meters_per_unit=None,
-                      albedo=None, anisotropy=None, multi_scatter=None, anisotropy2=None, blend=None):
-    """Apply settings (None = unchanged) as plain values on the PxrVolume. One undo step."""
+def update_atmosphere(node, visibility_km=None, meters_per_unit=None, albedo=None, anisotropy=None,
+                      anisotropy2=None, blend=None, multi_scatter=None, lights=None):
+    """Apply settings (None = unchanged) as plain values on the PxrVolume. One undo step.
+    lights: lights inside the fog (equiangular sampling on) or not (off, Pixar's advice when
+    the light comes from outside: sun, dome)."""
     cmds = _cmds()
     shape = _shape(node)
     if not shape:
@@ -362,8 +374,7 @@ def update_atmosphere(node, mode=None, visibility_km=None, extinction_m=None, me
     cmds.undoInfo(openChunk=True, chunkName="pbAtmo_update")
     try:
         _add_attrs(shape)
-        for attr, value in ((MODE_ATTR, mode), (VIS_ATTR, visibility_km), (EXT_ATTR, extinction_m),
-                            (MPU_ATTR, meters_per_unit)):
+        for attr, value in ((VIS_ATTR, visibility_km), (MPU_ATTR, meters_per_unit)):
             if value is not None:
                 cmds.setAttr(shape + "." + attr, value)
         if mat:
@@ -375,6 +386,8 @@ def update_atmosphere(node, mode=None, visibility_km=None, extinction_m=None, me
                     cmds.setAttr(mat + "." + attr, value)
             if multi_scatter is not None:
                 cmds.setAttr(mat + ".multiScatter", int(bool(multi_scatter)))
+            if lights is not None:
+                cmds.setAttr(mat + ".equiangularWeight", EQUIANGULAR if lights else 0.0)
         _apply(shape)
     finally:
         cmds.undoInfo(closeChunk=True)
@@ -477,6 +490,31 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                            format_distance(meters))
             p.end()
 
+    class DistanceSpin(QtWidgets.QDoubleSpinBox):
+        """A distance in meters shown as '50 m' or '10 km'; typing '200', '200 m' or '1.5 km'
+        works. The arrows step by about 25 %, so the whole range stays at hand."""
+        def __init__(self, lo_m, hi_m, parent=None):
+            super(DistanceSpin, self).__init__(parent)
+            self.setDecimals(3)
+            self.setRange(lo_m, hi_m)
+            self.setKeyboardTracking(False)
+
+        def textFromValue(self, value):
+            return format_distance(value)
+
+        def valueFromText(self, text):
+            v = parse_distance(text)
+            return self.value() if v is None else v
+
+        def validate(self, text, pos):
+            v = parse_distance(text)
+            ok = v is not None and self.minimum() <= v <= self.maximum()
+            state = QtGui.QValidator.Acceptable if ok else QtGui.QValidator.Intermediate
+            return state, text, pos
+
+        def stepBy(self, steps):
+            self.setValue(self.value() * 1.25 ** steps)
+
     class AtmoTab(QtWidgets.QWidget):
         def __init__(self, parent=None):
             super(AtmoTab, self).__init__(parent)
@@ -489,9 +527,8 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             v = QtWidgets.QVBoxLayout(box)
             intro = QtWidgets.QLabel(
                 "A fog volume around the scene: a RenderMan volume box with a homogeneous PxrVolume "
-                "(RIS and XPU). Outdoor haze is set by the visibility distance, physically based. "
-                "Interior dense fog is set by eye, with RenderMan's extinction distance. Lit by your lights and the dome "
-                "(sky light gives distant haze its blue).")
+                "(RIS and XPU), set by the visibility distance, physically based: from a smoky room to a "
+                "clear sky. Lit by your lights and the dome (sky light gives distant haze its blue).")
             intro.setWordWrap(True)
             v.addWidget(intro)
 
@@ -519,7 +556,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                                     "other camera is renderable." % round(FIT_PADDING * 100))
             self.fit_btn.clicked.connect(lambda *_: self._fit())
             self.select_btn = QtWidgets.QPushButton("Select")
-            self.select_btn.setToolTip("Select the box (move or scale it by hand; the density follows).")
+            self.select_btn.setToolTip("Select the box (move or scale it by hand).")
             self.select_btn.clicked.connect(lambda *_: self._select())
             for w in (self.create_btn, self.fit_btn, self.select_btn):
                 brow.addWidget(w)
@@ -527,17 +564,6 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
 
             form = QtWidgets.QFormLayout()
             form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldsStayAtSizeHint)
-            self.mode = QtWidgets.QComboBox()
-            for m in MODES:
-                self.mode.addItem(m)
-            self.mode.setToolTip("Outdoor haze: physically based, set by the visibility distance.\n"
-                                 "Interior dense fog: set by eye, with RenderMan's extinction distance.")
-            form.addRow(label("Mode:", lambda: self.mode.setCurrentIndex(OUTDOOR), [self.mode],
-                              MODES[OUTDOOR]), self.mode)
-            v.addLayout(form)
-
-            sf = QtWidgets.QFormLayout()
-            sf.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldsStayAtSizeHint)
             srow = QtWidgets.QHBoxLayout()
             self.scale = QtWidgets.QComboBox()
             self.scale.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
@@ -558,80 +584,36 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             self.mpu.setToolTip("Custom scale: real meters per Maya centimeter.")
             srow.addWidget(self.mpu)
             srow.addStretch(1)
-            sf.addRow(label("Scene scale:", lambda: self._set_mpu(DEFAULT_METERS_PER_UNIT, apply=True),
-                            [self.scale], SCALE_PRESETS[1][0]), srow)
-            v.addLayout(sf)
-            restart = QtWidgets.QLabel("Changing the mode or the scene scale needs a render restart.")
-            restart.setWordWrap(True)
+            form.addRow(label("Scene scale:", lambda: self._set_mpu(DEFAULT_METERS_PER_UNIT, apply=True),
+                              [self.scale], SCALE_PRESETS[1][0]), srow)
+            restart = QtWidgets.QLabel("Changing the scene scale needs a render restart.")
             restart.setStyleSheet("color:#e8a33d")
-            v.addWidget(restart)
+            form.addRow("", restart)
 
-            # outdoor
-            self.outdoor = QtWidgets.QWidget()
-            of = QtWidgets.QFormLayout(self.outdoor)
-            of.setContentsMargins(0, 0, 0, 0)
-            of.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldsStayAtSizeHint)
             vrow = QtWidgets.QHBoxLayout()
-            self.vis = QtWidgets.QDoubleSpinBox()
-            self.vis.setDecimals(2)
-            self.vis.setRange(MIN_VISIBILITY_KM, MAX_VISIBILITY_KM)
-            self.vis.setSingleStep(0.5)
-            self.vis.setValue(DEFAULT_VISIBILITY_KM)
-            self.vis.setKeyboardTracking(False)
-            self.vis.setFixedWidth(90)
-            self.vis.setToolTip("Visibility distance, in real kilometers: where a black object keeps 2 %\n"
-                                "of its contrast (Koschmieder). Weather reports give it: > 20 km clear,\n"
-                                "2-10 km haze, 1-5 km mist, < 1 km fog.")
+            self.vis = DistanceSpin(MIN_VISIBILITY_KM * 1000.0, MAX_VISIBILITY_KM * 1000.0)
+            self.vis.setValue(DEFAULT_VISIBILITY_KM * 1000.0)
+            self.vis.setFixedWidth(100)
+            self.vis.setToolTip("Visibility distance, in real meters or km ('200', '200 m', '1.5 km'):\n"
+                                "where a black object keeps 2 % of its contrast (Koschmieder). Weather\n"
+                                "reports give it: > 20 km clear, 2-10 km haze, 1-5 km mist, < 1 km fog.\n"
+                                "In a room: a few meters to a few hundred. Arrows: about 25 % per step.")
             vrow.addWidget(self.vis)
             self.vis_preset = QtWidgets.QComboBox()
             self.vis_preset.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
             for text, value in VISIBILITY_PRESETS:
-                self.vis_preset.addItem("%s (%s)" % (text, format_distance(value * 1000)), value)
+                self.vis_preset.addItem("%s (%s)" % (text, format_distance(value * 1000)), value * 1000.0)
             self.vis_preset.addItem("Custom", None)
             self.vis_preset.activated.connect(self._vis_preset)
             vrow.addWidget(self.vis_preset)
             vrow.addStretch(1)
-            of.addRow(label("Visibility (km):", lambda: self.vis.setValue(DEFAULT_VISIBILITY_KM),
-                            [self.vis], "%g" % DEFAULT_VISIBILITY_KM), vrow)
-            v.addWidget(self.outdoor)
+            form.addRow(label("Visibility:", lambda: self.vis.setValue(DEFAULT_VISIBILITY_KM * 1000.0),
+                              [self.vis], format_distance(DEFAULT_VISIBILITY_KM * 1000)), vrow)
 
-            # interior
-            self.interior = QtWidgets.QWidget()
-            inf = QtWidgets.QFormLayout(self.interior)
-            inf.setContentsMargins(0, 0, 0, 0)
-            inf.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldsStayAtSizeHint)
-            erow = QtWidgets.QHBoxLayout()
-            self.ext = QtWidgets.QDoubleSpinBox()
-            self.ext.setDecimals(2)
-            self.ext.setRange(MIN_EXTINCTION_M, MAX_EXTINCTION_M)
-            self.ext.setSingleStep(1.0)
-            self.ext.setValue(DEFAULT_EXTINCTION_M)
-            self.ext.setKeyboardTracking(False)
-            self.ext.setFixedWidth(90)
-            self.ext.setToolTip("PxrVolume Extinction Distance, in real meters (converted with the scene\n"
-                                "scale): the distance at which the fog reaches full opacity. Shorter = denser.\n"
-                                "XPU: Pixar lists lights inside a homogeneous single-scattering volume\n"
-                                "as not shadowed correctly; check in RIS.")
-            erow.addWidget(self.ext)
-            self.ext_preset = QtWidgets.QComboBox()
-            self.ext_preset.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
-            for text, value in EXTINCTION_PRESETS:
-                self.ext_preset.addItem("%s (%s)" % (text, format_distance(value)), value)
-            self.ext_preset.addItem("Custom", None)
-            self.ext_preset.activated.connect(self._ext_preset)
-            erow.addWidget(self.ext_preset)
-            erow.addStretch(1)
-            inf.addRow(label("Extinction (m):", lambda: self.ext.setValue(DEFAULT_EXTINCTION_M), [self.ext],
-                             "%g" % DEFAULT_EXTINCTION_M), erow)
-            v.addWidget(self.interior)
-
-            # common
-            cf = QtWidgets.QFormLayout()
-            cf.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldsStayAtSizeHint)
             self.color_btn = QtWidgets.QPushButton()
-            self.color_btn.setFixedWidth(90)
-            self.color_btn.setToolTip("Click: Maya's color editor. PxrVolume Diffuse Color: the albedo (share of the light scattered, not\n"
-                                      "absorbed). Haze and fog: near white. Smoke: darker.")
+            self.color_btn.setFixedWidth(100)
+            self.color_btn.setToolTip("Click: Maya's color editor. PxrVolume Diffuse Color: the albedo (share of\n"
+                                      "the light scattered, not absorbed). Haze and fog: near white. Smoke: darker.")
             self.color_btn.clicked.connect(self._pick_color)
             crow = QtWidgets.QHBoxLayout()
             crow.addWidget(self.color_btn)
@@ -645,15 +627,16 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             self.color_preset.activated.connect(self._color_preset)
             crow.addWidget(self.color_preset)
             crow.addStretch(1)
-            cf.addRow(label("Fog color:", lambda: self._set_color(DEFAULT_ALBEDO, apply=True), [self.color_btn],
-                            "%g" % DEFAULT_ALBEDO[0]), crow)
+            form.addRow(label("Fog color:", lambda: self._set_color(DEFAULT_ALBEDO, apply=True), [self.color_btn],
+                              "%g" % DEFAULT_ALBEDO[0]), crow)
+
             self.aniso = QtWidgets.QDoubleSpinBox()
             self.aniso.setDecimals(2)
             self.aniso.setRange(-0.95, 0.95)
             self.aniso.setSingleStep(0.05)
-            self.aniso.setValue(DEFAULT_ANISOTROPY[OUTDOOR])
+            self.aniso.setValue(DEFAULT_ANISOTROPY)
             self.aniso.setKeyboardTracking(False)
-            self.aniso.setFixedWidth(90)
+            self.aniso.setFixedWidth(100)
             self.aniso.setToolTip("PxrVolume Anisotropy. Haze and fog droplets scatter forward (0.7-0.85):\n"
                                   "a bright glow toward the sun, little light sent back. Lower values\n"
                                   "show beams better from the side.")
@@ -672,16 +655,24 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             self.aniso_preset.activated.connect(self._aniso_preset)
             arow.addWidget(self.aniso_preset)
             arow.addStretch(1)
-            cf.addRow(label("Anisotropy:", lambda: self._aniso_preset(self.aniso_preset.findData(
-                                (DEFAULT_ANISOTROPY[self.mode.currentIndex()], 0.0, 0.0))),
-                            [self.aniso], "%g / %g" % DEFAULT_ANISOTROPY), arow)
+            form.addRow(label("Anisotropy:", lambda: self._aniso_preset(self.aniso_preset.findData(
+                                  (DEFAULT_ANISOTROPY, 0.0, 0.0))), [self.aniso], "%g" % DEFAULT_ANISOTROPY), arow)
+
+            self.lights = QtWidgets.QCheckBox("Lights inside the fog")
+            self.lights.setToolTip("PxrVolume Equiangular Weight: %g when lights sit inside the fog (a lamp, a\n"
+                                   "window light in a room), 0 when the light comes from outside (sun, dome),\n"
+                                   "as Pixar advises. Set at creation from the lights found in the box.\n"
+                                   "XPU: Pixar lists lights inside a homogeneous single-scattering volume as\n"
+                                   "not shadowed correctly; check in RIS." % EQUIANGULAR)
+            form.addRow(label("Sampling:", lambda: self._detect_lights(), [self.lights], "found in the box"),
+                        self.lights)
             self.multi = QtWidgets.QCheckBox("Multiple scattering (softer, slower)")
             self.multi.setToolTip("PxrVolume Multiple Scattering. Off: light scatters once (haze: enough).\n"
                                   "On: light bounces inside the fog, softer and brighter in dense fog,\n"
                                   "much slower to render.")
-            cf.addRow(label("Scattering:", lambda: self.multi.setChecked(False), [self.multi], "off"),
-                      self.multi)
-            v.addLayout(cf)
+            form.addRow(label("Scattering:", lambda: self.multi.setChecked(False), [self.multi], "off"),
+                        self.multi)
+            v.addLayout(form)
 
             self.strip = FogStrip()
             v.addWidget(self.strip)
@@ -694,12 +685,11 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             top.addStretch(1)
 
             self._set_color(DEFAULT_ALBEDO)
-            self.mode.currentIndexChanged.connect(self._mode_changed)
-            self.vis.valueChanged.connect(lambda val: self._changed(visibility_km=val))
+            self.vis.valueChanged.connect(lambda val: self._changed(visibility_km=val / 1000.0))
             self.scale.activated.connect(self._scale_preset)
             self.mpu.valueChanged.connect(lambda val: (self._show_scale(), self._changed(meters_per_unit=val)))
-            self.ext.valueChanged.connect(lambda val: self._changed(extinction_m=val))
             self.aniso.valueChanged.connect(lambda val: self._changed(anisotropy=val))
+            self.lights.toggled.connect(lambda on: self._changed(lights=on))
             self.multi.toggled.connect(lambda on: self._changed(multi_scatter=on))
             self._preview()
 
@@ -716,12 +706,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
         def _preview(self):
             if self._loading:                 # _load previews once at the end
                 return
-            mode = self.mode.currentIndex()
-            self.outdoor.setVisible(mode == OUTDOOR)
-            self.interior.setVisible(mode == INTERIOR)
-            self.strip.setVisible(mode == OUTDOOR)
             self._show_preset(self.vis, self.vis_preset)
-            self._show_preset(self.ext, self.ext_preset)
             self._show_aniso()
             self._show_scale()
             mpu = self.mpu.value()
@@ -729,24 +714,22 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             has = length is not None
             for w in (self.fit_btn, self.select_btn):
                 w.setEnabled(has)
+            vis_m = self.vis.value()
+            sigma = extinction(vis_m)                                  # per meter
             length_m = (length if has else 0.0) * mpu
+            self.strip.set_params(sigma, length_m if has else None, self.albedo, vis_m)
             parts = []
-            if mode == OUTDOOR:
-                sigma = extinction(self.vis.value() * 1000.0)       # per meter
-                self.strip.set_params(sigma, length_m if has else None, self.albedo, self.vis.value() * 1000.0)
-                if has:
-                    lost = contrast_lost(sigma, length_m)
-                    parts.append("Box: %s across. Over it, %.1f %% of the contrast is lost." % (format_distance(length_m), 100 * lost))
-                    if lost < 0.05:
-                        parts.append("Under 5 %: true to life at this scale, hard to see. Lower the visibility "
-                                     "to exaggerate (the number above shows how much).")
-                parts.append("<span style='color:#999'>Density Float %.4g per cm.</span>"
-                             % outdoor_density(self.vis.value(), mpu))
-            else:
-                if has:
-                    parts.append("Box: %s across." % format_distance(length_m))
-                parts.append("<span style='color:#999'>Extinction Distance %.4g cm.</span>"
-                             % interior_distance(self.ext.value(), mpu))
+            if has:
+                lost = contrast_lost(sigma, length_m)
+                parts.append("Box: %s across. Over it, %.1f %% of the contrast is lost."
+                             % (format_distance(length_m), 100 * lost))
+                if lost < 0.05:
+                    parts.append("Under 5 %: true to life at this scale, hard to see. Lower the visibility "
+                                 "to exaggerate (the number above shows how much).")
+                elif lost > 0.98:
+                    parts.append("The far side of the box is past the visibility: lost in the fog.")
+            parts.append("<span style='color:#999'>Density Float %.4g per cm.</span>"
+                         % density(vis_m / 1000.0, mpu))
             self.readout.setText(" ".join(parts))
 
         def _show_preset(self, spin, combo):
@@ -754,7 +737,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             index = combo.count() - 1
             for i in range(combo.count()):
                 p = combo.itemData(i)
-                if p is not None and abs(p - value) < 1e-3:
+                if p is not None and abs(p - value) < 1e-3 * max(1.0, p):
                     index = i
             combo.blockSignals(True)
             combo.setCurrentIndex(index)
@@ -764,12 +747,6 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             value = self.vis_preset.itemData(index)
             if value is not None:
                 self.vis.setValue(value)
-            self._preview()
-
-        def _ext_preset(self, index):
-            value = self.ext_preset.itemData(index)
-            if value is not None:
-                self.ext.setValue(value)
             self._preview()
 
         def _aniso_preset(self, index):
@@ -832,14 +809,13 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             self.color_btn.setStyleSheet("background-color:%s; color:%s"
                                          % (q.name(), "#111" if q.lightnessF() > 0.55 else "#eee"))
             self.color_btn.setText("%.2f %.2f %.2f" % self.albedo)
-            index = self.color_preset.count() - 1 if hasattr(self, "color_preset") else -1
-            for i in range(max(index, 0)):
+            index = self.color_preset.count() - 1
+            for i in range(index):
                 if all(abs(a - b) < 1e-3 for a, b in zip(self.color_preset.itemData(i), self.albedo)):
                     index = i
-            if index >= 0:
-                self.color_preset.blockSignals(True)
-                self.color_preset.setCurrentIndex(index)
-                self.color_preset.blockSignals(False)
+            self.color_preset.blockSignals(True)
+            self.color_preset.setCurrentIndex(index)
+            self.color_preset.blockSignals(False)
             if apply:
                 self._changed(albedo=self.albedo)
 
@@ -865,14 +841,16 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             traceback.print_exc()
             self.status.setText("Error: %s" % exc)
 
-        def _mode_changed(self, mode):
-            if not self._loading:
-                self.aniso.blockSignals(True)
-                self.aniso.setValue(DEFAULT_ANISOTROPY[mode])
-                self.aniso.blockSignals(False)
-                self.lobe2 = (0.0, 0.0)
-                self._changed(mode=mode, anisotropy=DEFAULT_ANISOTROPY[mode], anisotropy2=0.0, blend=0.0)
-            self._preview()
+        def _detect_lights(self):
+            root = self.volumes.currentText()
+            try:
+                found = lights_inside(root) if root and is_atmosphere(root) else []
+            except Exception as exc:
+                self._error(exc)
+                return
+            self.lights.setChecked(bool(found))
+            if root:
+                self.status.setText("Lights inside the box: %s." % (", ".join(found) if found else "none"))
 
         def _changed(self, **kw):
             if self._loading:
@@ -882,7 +860,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                 try:
                     update_atmosphere(root, **kw)
                     msg = "%s updated." % root
-                    if "mode" in kw or "meters_per_unit" in kw:
+                    if "meters_per_unit" in kw:
                         msg += " Restart the render to see it."
                     self.status.setText(msg)
                 except Exception as exc:
@@ -891,14 +869,14 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
 
         def _create(self):
             try:
-                tf = create_atmosphere(mode=self.mode.currentIndex(), visibility_km=self.vis.value(),
-                                       extinction_m=self.ext.value(),
-                                       meters_per_unit=self.mpu.value(),
+                tf = create_atmosphere(visibility_km=self.vis.value() / 1000.0, meters_per_unit=self.mpu.value(),
                                        albedo=self.albedo, anisotropy=self.aniso.value(),
                                        anisotropy2=self.lobe2[0], blend=self.lobe2[1],
                                        multi_scatter=self.multi.isChecked())
                 self.refresh(select=tf)
-                msg = "%s created around the scene." % tf
+                inside = lights_inside(tf)
+                msg = "%s created around the scene. Lights inside: %s." % (tf, ", ".join(inside) if inside
+                                                                            else "none")
                 self.status.setText(" ".join([msg] + warnings(tf)))
             except Exception as exc:
                 self._error(exc)
@@ -946,20 +924,21 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                 self._preview()
                 return
             try:
+                if any(_has(_shape(root), a) for a in OLD_ATTRS):
+                    update_atmosphere(root)               # earlier version: convert it once
                 s = settings(root)
             except Exception as exc:
                 self._error(exc)
                 return
             self._loading = True
             try:
-                self.mode.setCurrentIndex(s["mode"])
-                self.vis.setValue(s["visibility_km"])
-                self.ext.setValue(s["extinction_m"])
+                self.vis.setValue(s["visibility_km"] * 1000.0)
                 self._set_mpu(s["meters_per_unit"])
                 if "albedo" in s:
                     self._set_color(s["albedo"])
                     self.lobe2 = (s["anisotropy2"], s["blend"])
                     self.aniso.setValue(s["anisotropy"])
+                    self.lights.setChecked(s["lights_inside"])
                     self.multi.setChecked(s["multi_scatter"])
             finally:
                 self._loading = False

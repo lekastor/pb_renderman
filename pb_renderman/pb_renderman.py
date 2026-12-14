@@ -1832,12 +1832,13 @@ switched to the new file) and given back as a PxrDistant_sun with the same energ
 <ul>
 <li><b>Create Atmosphere</b> puts a RenderMan volume box with a homogeneous PxrVolume around the visible geometry and the
 renderable cameras (RIS and XPU). <b>Fit to Scene</b> fits it again; scale it by hand if you like, the density follows.</li>
-<li><b>Outdoor haze</b> (physically based): the visibility in real km, as a weather report gives it (Koschmieder,
-&sigma; = 3.912 / V), and the scene scale (what one Maya cm stands for). The tab shows the contrast lost across the box:
-at true scale, small sets barely show haze; lower the visibility to exaggerate.</li>
-<li><b>Interior dense fog</b> (set by eye): PxrVolume's Extinction Distance, where the fog reaches full opacity, in real
-meters. In XPU, lights inside such a volume may not be shadowed correctly: check in RIS.</li>
-<li>Fog color presets (white fog to smoke). The PxrVolume gets plain values, no connection (homogeneous, fastest).</li>
+<li><b>Visibility</b> (physically based, Koschmieder, &sigma; = 3.912 / V): from a smoky room (a few m) to a clear sky
+(tens of km); type <code>200</code>, <code>200 m</code> or <code>1.5 km</code>, or pick a preset. With the scene scale (what one
+Maya cm stands for). The tab shows the contrast lost across the box: at true scale, small sets barely show haze; lower the
+visibility to exaggerate.</li>
+<li><b>Lights inside the fog</b>: equiangular sampling, on for lamps inside the fog, off for sun and dome (set at creation).
+In XPU, lights inside such a volume may not be shadowed correctly: check in RIS.</li>
+<li>Fog color and anisotropy presets. The PxrVolume gets plain values, no connection (homogeneous, fastest).</li>
 <li>Keep the box out of volume aggregate sets (multiple scattering only).</li>
 </ul>
 

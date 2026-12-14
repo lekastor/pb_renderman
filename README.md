@@ -4,7 +4,7 @@
 
 Browse the [Physically Based](https://physicallybased.info) material database from inside Maya and set up a `PxrSurface` from measured values in one click: metals with real complex IOR, glass and liquids with Beer–Lambert interior absorption, scattering media, skin subsurface and thin-film iridescence. Everything is converted to your scene's rendering space (ACEScg or linear sRGB).
 
-Two more tabs light the scene: **Sun & Sky**, a sun with the real circumsolar aureole (soft shadow tails) that can also be extracted from an HDRI, and **Atmosphere**, a haze or fog volume set by the visibility distance.
+Two more tabs light the scene: **Sun & Sky**, a sun with the real circumsolar aureole (soft shadow tails) that can also be extracted from an HDRI, and **Atmosphere**, a haze or fog volume set by the visibility distance, from a smoky room to a clear sky.
 
 Author: **Julien Duval** · Version **1.3.0** · License **MIT** · [Download](https://github.com/lekastor/pb_renderman/releases/latest) · [Changelog](CHANGELOG.md)
 
@@ -178,21 +178,22 @@ pb_sun.remove_sun(sun)
 
 The **Atmosphere** tab puts a fog volume around the scene: a RenderMan volume box (the `renderBox` that RfM's *Create Volume Box* makes) with a homogeneous `PxrVolume`, so RIS and XPU. **Create Atmosphere** fits it around the visible geometry and the renderable cameras (the camera must be inside; Maya's *persp*, *top*... count only when no other camera is renderable); **Fit to Scene** fits it again. The **scene scale** says what one Maya centimeter stands for: *Real scale* for a scene modeled at true size, presets from 1 mm (miniature) to 10 m, or *Custom*. It is lit by your lights and the dome: the sky light gives distant haze its blue.
 
-![Haze in the dragon scene, Outdoor haze](docs/images/atmosphere.jpg)
+![Haze in the dragon scene](docs/images/atmosphere.jpg)
 
 ![The Atmosphere tab in Maya](docs/images/ui_atmosphere.png)
 
-- **Outdoor haze**, physically based. Set the **visibility** in real kilometers, as a weather report gives it (presets from *Very clear* 50 km to *Fog* 200 m). The extinction follows Koschmieder's law, σ = 3.912 / V (at V a black object keeps 2 % of its contrast), written to the `PxrVolume`'s *Density Float* per scene unit. The tab shows how much contrast the fog takes across the box: at true scale a 50 m set in 10 km haze loses about 2 %, hard to see. To exaggerate, lower the visibility: the number tells you how much.
-- **Interior dense fog**, set by eye: RenderMan's own **Extinction Distance**, the distance at which the fog reaches full opacity, in real meters (presets *Light* 50 m to *Very dense* 3 m). Pixar lists lights inside a homogeneous single-scattering volume as not shadowed correctly in XPU: check in RIS.
-- **Fog color** (albedo, with presets from white fog to smoke), **anisotropy** (presets from *Isotropic* 0 to *Fog, mist* 0.85, and *Fog, two lobes*: 0.8 forward plus -0.3 backward at 20 %, so the fog stays lit with the light behind the camera; 0.7 outdoor, 0.4 interior by default) and **multiple scattering** (softer, much slower) are the `PxrVolume`'s own.
+- **Visibility**, physically based, from a smoky room to a clear sky: the distance where a black object keeps 2 % of its contrast, as a weather report gives it. Type it in meters or kilometers (`200`, `200 m`, `1.5 km`) or pick a preset, from *Very dense fog* 5 m to *Very clear* 50 km. The extinction follows Koschmieder's law, σ = 3.912 / V, written to the `PxrVolume`'s *Density Float* per scene unit.
+- The tab shows the haze by distance (log scale, with the box and the visibility marked) and how much contrast the fog takes across the box: at true scale, a 50 m set in 10 km haze loses about 2 %, hard to see. To exaggerate, lower the visibility: the number tells you how much.
+- **Lights inside the fog** (equiangular sampling): on when lights sit inside the fog (a lamp in a room), off when the light comes from outside (sun, dome), as Pixar advises; set at creation from the lights found in the box. Pixar lists lights inside a homogeneous single-scattering volume as not shadowed correctly in XPU: check in RIS.
+- **Fog color** (albedo, with presets from white fog to smoke), **anisotropy** (presets from *Isotropic* 0 to *Fog, mist* 0.85, and *Fog, two lobes*: 0.8 forward plus -0.3 backward at 20 %, so the fog stays lit with the light behind the camera; 0.7 by default) and **multiple scattering** (softer, much slower) are the `PxrVolume`'s own.
 
 The `PxrVolume` gets plain values, no input connection: for constant fog, Pixar recommends setting only its parameters (a connected density is rendered as a heterogeneous volume). The tab stores its settings on the box's shape and writes them to the `PxrVolume` when you change them. Keep the box out of RfM's volume aggregate sets (multiple scattering only): the tab warns if it is in one, or if something is connected to the density.
 
 From a script:
 ```python
 from pb_renderman import pb_atmo
-fog = pb_atmo.create_atmosphere(visibility_km=5.0)
-pb_atmo.update_atmosphere(fog, mode=pb_atmo.INTERIOR, extinction_m=8.0)
+fog = pb_atmo.create_atmosphere(visibility_km=0.05)   # 50 m: fog in a room
+pb_atmo.update_atmosphere(fog, visibility_km=5.0, lights=False)
 pb_atmo.fit_to_scene(fog)
 ```
 
