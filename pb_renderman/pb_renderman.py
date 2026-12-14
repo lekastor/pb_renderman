@@ -34,7 +34,7 @@ Usage:
 Maya 2022+ (Python 3, PySide2 or PySide6) / RenderMan for Maya 24+.
 
 Author:   Julien Duval
-Version:  1.2.0 (2026-12-14)
+Version:  1.3.0 (2026-12-14)
 License:  MIT (see below)
 Credits:  Developed with the assistance of Claude (Anthropic).
           Material data: Physically Based API, CC0 (Anton Palmqvist and contributors).
@@ -65,7 +65,7 @@ SOFTWARE.
 """
 
 __author__ = "Julien Duval"
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 TOOL_NAME = "Physically Based for RenderMan"
 TOOL_TAGLINE = "Real-world material values for PxrSurface in Maya"
 HOMEPAGE = "https://github.com/lekastor/pb_renderman"
@@ -84,9 +84,11 @@ import threading
 import time
 
 try:
-    from . import pb_sun                 # Light tab: Physically Based Sun
+    from . import pb_sun                 # Sun & Sky tab: Physically Based Sun
+    from . import pb_atmo                # Atmosphere tab: fog volume
 except ImportError:  # pragma: no cover  (pb_renderman.py run outside its package)
     import pb_sun
+    import pb_atmo
 
 try:
     from urllib.request import Request, urlopen
@@ -1793,20 +1795,21 @@ several in a row; Esc cancels. <b>Draft quality</b>: faster, noisier thumbnails.
 MyLibrary at launch. Your changes are never overwritten, and a shared preset you delete does not come back.</li>
 </ul>
 
-<h3>Light tab: Physically Based Sun</h3>
+<h3>Sun &amp; Sky tab: Physically Based Sun and sun from HDRI</h3>
 <p>PxrDistantLight's <i>angleExtent</i> makes the sun a uniform disk: the penumbra is an even ramp.
 The real sun is surrounded by the circumsolar aureole, so its shadows have a crisp core and a long
 soft tail. The sun of this tab follows the Buie sunshape, set by one value, the
 <b>circumsolar ratio</b> (CSR, share of the energy in the aureole): 0.02-0.05 clear sky,
 0.1-0.2 hazy, 0.3-0.4 very hazy. 0 gives a plain PxrDistantLight.</p>
 <ul>
-<li><b>Create Sun</b> (<code>PxrDistant_sun</code>), or select a PxrDistantLight and <b>Add Aureole to Selected
+<li><b>Create Sun</b> (<code>PxrDistant_sun</code>; one per scene: if it exists, it is selected), or select a PxrDistantLight and <b>Add Aureole to Selected
 Light</b> (renamed <code>PxrDistant_sun</code>, intensity lowered: same total light). <b>Remove Aureole</b> undoes it.</li>
 <li>The sun light stays an ordinary PxrDistantLight that you edit as usual (rotation, intensity, color...).
 It gets one extra attribute, <b>Circumsolar Ratio</b>, also in its channel box.</li>
-<li>Aureole lights (<code>PxrDistant_aureole1</code>, <code>PxrDistant_aureole2</code>..., 1 to 5, 2 by default)
+<li>Aureole lights (<code>PxrDistant_aureole1</code>, <code>PxrDistant_aureole2</code>..., 0 to 5, 2 by default)
 follow it through connections only: a parent constraint, the visibility, and one expression for angleExtent,
-intensity and the other settings. Nothing to run before a render. Don't edit them.</li>
+intensity and the other settings. Nothing to run before a render. Don't edit them. The sun and its aureole
+lights sit in <code>sun_grp</code> (a light already in a group keeps it; the aureole lights join it). <b>Aureole specular</b> (0-1, default 1): the aureole lights' specular is the sun's times it; lower it for a crisp highlight with the same soft shadows (not physical). The sun is normalized (Normalize on): changing the angleExtent changes its size, not the total light.</li>
 <li>Diameter, CSR (presets from <i>Very clear</i> to <i>Extreme</i>; above 0.4 is beyond Buie's measurements,
 for art direction) and number of aureole lights apply at once to the sun picked in the menu, and the sun's
 intensity is adjusted to keep the total light. The CSR changed in the channel box does not adjust it.</li>
@@ -1820,6 +1823,23 @@ keeps its own group if it has one).</li>
 about the same rays as one light; the softer penumbra needs a few more samples to clean up.</li>
 <li>The graph shows the light across a shadow edge, in stops: gray = plain PxrDistantLight, orange = this sun.</li>
 <li>Use a sky without its sun: an HDRI that contains the sun already has its aureole.</li>
+<li><b>Sun from HDRI</b>: pick a PxrDomeLight and <b>Extract Sun</b>. The sun is measured in the HDRI (direction, color,
+energy, circumsolar ratio), removed into <code>&lt;hdri&gt;_nosun.exr</code> (the original is never changed, the dome is
+switched to the new file) and given back as a PxrDistant_sun with the same energy. Needs an unclipped HDRI.</li>
+</ul>
+
+<h3>Atmosphere tab: fog volume</h3>
+<ul>
+<li><b>Create Atmosphere</b> puts a RenderMan volume box with a homogeneous PxrVolume around the visible geometry and the
+renderable cameras (RIS and XPU). <b>Fit to Scene</b> fits it again; scale it by hand if you like, the density follows.</li>
+<li><b>Visibility</b> (physically based, Koschmieder, &sigma; = 3.912 / V): from a smoky room (a few m) to a clear sky
+(tens of km); type <code>200</code>, <code>200 m</code> or <code>1.5 km</code>, or pick a preset. With the scene scale (what one
+Maya cm stands for). The tab shows the contrast lost across the box: at true scale, small sets barely show haze; lower the
+visibility to exaggerate.</li>
+<li><b>Lights inside the fog</b>: equiangular sampling, on for lamps inside the fog, off for sun and dome (set at creation).
+In XPU, lights inside such a volume may not be shadowed correctly: check in RIS.</li>
+<li>Fog color and anisotropy presets. The PxrVolume gets plain values, no connection (homogeneous, fastest).</li>
+<li>Keep the box out of volume aggregate sets (multiple scattering only).</li>
 </ul>
 
 <h3>Tips and limitations</h3>
@@ -1885,6 +1905,29 @@ except ImportError:
         from shiboken2 import wrapInstance
     except ImportError:  # outside Maya
         QtCore = QtGui = QtWidgets = wrapInstance = None
+
+
+_DECIMAL_FILTER = []
+
+
+def accept_decimal_point(root):
+    """Number fields take '.' whatever the system language. A French (comma) locale makes Qt's
+    spin boxes refuse the '.' of the numpad: use the C locale (point) and turn a typed comma
+    into a point, so both keys work."""
+    if QtWidgets is None:
+        return
+    if not _DECIMAL_FILTER:
+        class _CommaToPoint(QtCore.QObject):
+            def eventFilter(self, obj, event):
+                if event.type() == QtCore.QEvent.KeyPress and event.text() == ",":
+                    QtWidgets.QApplication.sendEvent(obj, QtGui.QKeyEvent(
+                        QtCore.QEvent.KeyPress, QtCore.Qt.Key_Period, event.modifiers(), "."))
+                    return True
+                return False
+        _DECIMAL_FILTER.append(_CommaToPoint())
+    for spin in root.findChildren(QtWidgets.QDoubleSpinBox):
+        spin.setLocale(QtCore.QLocale.c())
+        spin.installEventFilter(_DECIMAL_FILTER[0])
 
 
 def _maya_main_window():
@@ -2190,9 +2233,23 @@ if QtWidgets is not None:
             lay.addLayout(right, 1)
             try:
                 self.light_tab = pb_sun.build_tab(QtCore, QtGui, QtWidgets, _ResetLabel)
-                self.tabs.addTab(self.light_tab, "Light")
+                scroll = QtWidgets.QScrollArea()          # the Sun & Sky tab is tall: scroll on small screens
+                scroll.setWidgetResizable(True)
+                scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+                scroll.setWidget(self.light_tab)
+                self.tabs.addTab(scroll, "Sun && Sky")
             except Exception as exc:          # the Materials tab keeps working
-                print("[PB] Light tab not available: %s" % exc)
+                print("[PB] Sun & Sky tab not available: %s" % exc)
+            try:
+                self.atmo_tab = pb_atmo.build_tab(QtCore, QtGui, QtWidgets, _ResetLabel)
+                scroll = QtWidgets.QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+                scroll.setWidget(self.atmo_tab)
+                self.tabs.addTab(scroll, "Atmosphere")
+            except Exception as exc:
+                print("[PB] Atmosphere tab not available: %s" % exc)
+            accept_decimal_point(self)          # numpad '.' in number fields, any system language
 
         # -- Help menu --
         def _build_menu(self):

@@ -14,16 +14,18 @@ The profile follows the Buie et al. (2003) sunshape, set by one parameter, the
 circumsolar ratio CSR (share of the sun's energy in the aureole): about 0.02-0.05
 for a clear sky, 0.1-0.2 hazy, 0.3-0.4 very hazy.
 
-In Maya the sun is an ordinary PxrDistantLight (the disk) followed by 1 to 5 wider,
+In Maya the sun is an ordinary PxrDistantLight (the disk) followed by 0 to 5 wider,
 dimmer PxrDistantLights (the aureole, 2 by default), because XPU does not load custom
 C++ lights. RenderMan picks one light per light sample, so the stack costs about the
 same rays as one light; the extra noise comes from the wider penumbra itself.
 
-    PxrDistant_sun        the light you edit; extra attributes on its shape:
+    sun_grp               holds the sun and its aureole lights (a sun already in a
+                          group keeps it, the aureole lights join it)
+      PxrDistant_sun      the light you edit; extra attributes on its shape:
                           circumsolarRatio, aureoleViewportVisibility
-    PxrDistant_aureole1   follow it: parent constraint (orientation), visibility
-    PxrDistant_aureole2   connection, and one expression for the rest
-    ...
+      PxrDistant_aureole1 follow it: parent constraint (orientation), visibility
+      PxrDistant_aureole2 connection, and one expression for the rest
+      ...
 
 The aureole lights' angleExtent and intensity come from the Buie profile in closed
 form (no numerical integration), so the expression and this module give the same
@@ -35,6 +37,7 @@ solar simulations", Solar Energy 74 (2003) 113-122.
 """
 
 import math
+import os
 
 # --------------------------------------------------------------------------- #
 #  Sunshape (Buie 2003), pure Python
@@ -133,7 +136,9 @@ def sun_layers(diameter=SUN_DIAMETER, csr=DEFAULT_CSR, layers=AUREOLES):
     (ring k - ring k+1): the stack is a staircase that follows the profile.
     Closed form, mirrored by the expression of make_sun().
     """
-    layers = int(min(max(layers, 1), MAX_AUREOLES))
+    layers = int(min(max(layers, 0), MAX_AUREOLES))
+    if layers == 0:                                  # no aureole: a plain PxrDistantLight
+        return [dict(angle_extent=diameter, radiance=1.0, energy=1.0)]
     c = min(max(float(csr), _MIN_CSR), MAX_CSR)
     q = (BUIE_AUREOLE_MRAD / BUIE_DISK_MRAD) ** (1.0 / layers)    # ring ratio
     gamma = buie_gamma(c)
@@ -205,6 +210,7 @@ _LIGHT_TYPE = "PxrDistantLight"
 SUN_NAME = "PxrDistant_sun"
 VIEWPORT_ATTR = "aureoleViewportVisibility"   # on the sun shape -> lodVisibility of the aureole shapes
 CSR_ATTR = "circumsolarRatio"
+SPEC_ATTR = "aureoleSpecular"            # on the sun shape: aureole specular = sun specular x this
 LINK_ATTR = "pbSunMaster"                # message, on each aureole transform
 LAYER_ATTR = "pbSunLayer"                # 1, 2... on the aureole transforms
 EXPR_SUFFIX = "_pbSunExpression"
@@ -213,7 +219,7 @@ COPY_ATTRS = ("exposure", "lightColor", "enableTemperature", "temperature", "dif
               "enableShadows", "shadowColor", "shadowDistance", "shadowFalloff", "shadowFalloffGamma",
               "traceLightPaths", "thinShadow", "visibleInRefractionPath", "cheapCaustics",
               "fixedSampleCount", "importanceMultiplier", "emissionFocus", "emissionFocusTint",
-              "lightPrimaryVisibility")
+              "lightPrimaryVisibility", "sphericalAreaNormalization")     # the last one: RenderMan 28+
 STRING_ATTRS = ("lightGroup", "cheapCausticsExcludeGroup")   # copied when updating (no expression)
 
 
@@ -296,7 +302,7 @@ def aureoles(sun):
 def sun_settings(sun):
     """(diameter, csr, aureole lights) of a sun, as in the scene."""
     shape = _shape(sun)
-    return _get(shape + ".angleExtent"), _get(shape + "." + CSR_ATTR), max(len(aureoles(shape)), 1)
+    return _get(shape + ".angleExtent"), _get(shape + "." + CSR_ATTR), len(aureoles(shape))
 
 
 def selected_light():
@@ -305,6 +311,9 @@ def selected_light():
         if _shape(n):
             return sun_of(n) or _transform(_shape(n))
     return None
+
+
+GROUP_NAME = "sun_grp"
 
 
 def _aureole_name(sun_tf, index):
@@ -346,6 +355,9 @@ def _rename_sun(tf):
 def _new_aureole(sun_tf, index):
     cmds = _cmds()
     tf = _new_light(_aureole_name(sun_tf, index))
+    parent = cmds.listRelatives(sun_tf, parent=True, fullPath=True)
+    if parent:                                                  # next to its sun (in sun_grp)
+        tf = cmds.ls(cmds.parent(tf, parent[0])[0], long=True)[0]
     cmds.addAttr(tf, longName=LINK_ATTR, attributeType="message", hidden=True)
     cmds.addAttr(tf, longName=LAYER_ATTR, attributeType="long", defaultValue=index, hidden=True)
     cmds.connectAttr(sun_tf + ".message", tf + "." + LINK_ATTR)
@@ -401,7 +413,7 @@ def expression_text(sun_shape, aureole_shapes):
     q = (BUIE_AUREOLE_MRAD / BUIE_DISK_MRAD) ** (1.0 / n)
     lines = [
         "// Physically Based Sun (pb_renderman): %d aureole lights of %s, Buie sunshape." % (n, s),
-        "// Do not edit: rebuilt by the Light tab.",
+        "// Do not edit: rebuilt by the Sun & Sky tab.",
         "float $c = min(max(%s.%s, %.6f), %g);" % (s, CSR_ATTR, _MIN_CSR, MAX_CSR),
         "float $q = %.10g;                       // ring ratio" % q,
         "float $p = 2.2 * log(0.52 * $c) * pow($c, 0.43) + 1.9;   // aureole slope + 2",
@@ -424,7 +436,9 @@ def expression_text(sun_shape, aureole_shapes):
     if norm:   # normalized lights: intensity per light, not per solid angle
         lines.append("if (%s.areaNormalize) for ($i = 1; $i <= %d; $i++) $k[$i] = $k[$i] * pow($q, 2 * $i);"
                      % (s, n))
-    copied = [plug for attr in COPY_ATTRS if _has(sun_shape, attr) for plug in _plugs(sun_shape, attr)]
+    spec = _has(sun_shape, SPEC_ATTR) and _has(sun_shape, "specular")
+    copied = [plug for attr in COPY_ATTRS if _has(sun_shape, attr) and not (spec and attr == "specular")
+              for plug in _plugs(sun_shape, attr)]
     for k, shape in enumerate(aureole_shapes, 1):
         a = _short(shape)
         lines += ["",
@@ -432,6 +446,8 @@ def expression_text(sun_shape, aureole_shapes):
                   "%s.intensity = %s.intensity * $k[%d];" % (a, s, k)]
         if norm:
             lines.append("%s.areaNormalize = %s.areaNormalize;" % (a, s))
+        if spec:
+            lines.append("%s.specular = %s.specular * %s.%s;" % (a, s, s, SPEC_ATTR))
         lines += ["%s.%s = %s.%s;" % (a, plug, s, plug) for plug in copied]
     return "\n".join(lines)
 
@@ -458,8 +474,9 @@ def _set_aureole_count(shape, count):
         _new_aureole(tf, k)
     shapes = [sh for _, sh in aureoles(shape)]
     _copy_strings(shape)
-    cmds.expression(string=expression_text(shape, shapes), name=_short(tf) + EXPR_SUFFIX,
-                    alwaysEvaluate=False, unitConversion="none")
+    if shapes:                                       # 0 aureole lights: nothing to drive
+        cmds.expression(string=expression_text(shape, shapes), name=_short(tf) + EXPR_SUFFIX,
+                        alwaysEvaluate=False, unitConversion="none")
     if free_visibility:
         connect_visibility(shape, False)
 
@@ -497,14 +514,15 @@ def update_sun(sun, diameter=None, csr=None, aureole_lights=None, keep_total=Tru
     d0, c0, n0 = sun_settings(shape)
     d = d0 if diameter is None else float(diameter)
     c = c0 if csr is None else min(max(float(csr), 0.0), MAX_CSR)
-    n = n0 if aureole_lights is None else int(min(max(aureole_lights, 1), MAX_AUREOLES))
+    n = n0 if aureole_lights is None else int(min(max(aureole_lights, 0), MAX_AUREOLES))
     cmds.undoInfo(openChunk=True, chunkName="pbSun_update")
     try:
         if d != d0:
             cmds.setAttr(shape + ".angleExtent", d)
         if c != c0:
             cmds.setAttr(shape + "." + CSR_ATTR, c)
-        if n != len(aureoles(shape)) or not _expression(shape):
+        new_attr = _add_spec_attr(shape)
+        if n != len(aureoles(shape)) or (n and (new_attr or not _expression(shape))):
             _set_aureole_count(shape, n)
         else:
             _copy_strings(shape)
@@ -514,6 +532,19 @@ def update_sun(sun, diameter=None, csr=None, aureole_lights=None, keep_total=Tru
     finally:
         cmds.undoInfo(closeChunk=True)
     return _transform(shape)
+
+
+def _add_spec_attr(shape):
+    """Sun shape attribute Aureole Specular (0-1, default 1): the aureole lights' specular is
+    the sun's times it. Lower it to keep the soft aureole in the diffuse lighting but a
+    crisp sun highlight. Returns True when it was just added (the expression must use it)."""
+    cmds = _cmds()
+    if _has(shape, SPEC_ATTR) or not _has(shape, "specular"):
+        return False
+    cmds.addAttr(shape, longName=SPEC_ATTR, niceName="Aureole Specular", attributeType="double",
+                 minValue=0.0, maxValue=1.0, defaultValue=1.0)
+    cmds.setAttr(shape + "." + SPEC_ATTR, keyable=True)
+    return True
 
 
 def _add_viewport_attr(shape):
@@ -529,6 +560,24 @@ def _add_viewport_attr(shape):
         src = cmds.listConnections(plug, source=True, destination=False, plugs=True) or []
         if not src or src[0].split(".")[-1] != VIEWPORT_ATTR:
             cmds.connectAttr(shape + "." + VIEWPORT_ATTR, plug, force=True)
+
+
+def _normalize(shape):
+    """Turn on Normalize (areaNormalize), so that changing the angleExtent keeps the light's
+    total (RenderMan's reference: 0.53 deg). The intensity is converted so that the light
+    does not change now: normalized, intensity is the total of a 0.53 deg light."""
+    cmds = _cmds()
+    if not _has(shape, "areaNormalize") or cmds.getAttr(shape + ".areaNormalize"):
+        return
+    if cmds.listConnections(shape + ".intensity", source=True, destination=False):
+        return                         # driven or animated intensity: can't convert, leave it as is
+    angle = cmds.getAttr(shape + ".angleExtent")
+    cmds.setAttr(shape + ".areaNormalize", 1)
+    if _has(shape, "sphericalAreaNormalization"):
+        cmds.setAttr(shape + ".sphericalAreaNormalization", 0)       # reference 0.53 deg
+    if angle > 0:
+        factor = _cone(angle / 2.0) / _cone(SUN_DIAMETER / 2.0)
+        cmds.setAttr(shape + ".intensity", cmds.getAttr(shape + ".intensity") * factor)
 
 
 def make_sun(light, csr=DEFAULT_CSR, aureole_lights=AUREOLES, rename=True):
@@ -551,10 +600,15 @@ def make_sun(light, csr=DEFAULT_CSR, aureole_lights=AUREOLES, rename=True):
         if rename and not tf.split("|")[-1].startswith(SUN_NAME):
             tf = _rename_sun(tf)
             shape = _shape(tf)
+        if not cmds.listRelatives(tf, parent=True):              # at the root: sun_grp holds the sun
+            grp = cmds.group(empty=True, name=GROUP_NAME)        # and its aureoles; at the origin
+            tf = cmds.ls(cmds.parent(tf, grp)[0], long=True)[0]
+            shape = _shape(tf)
         cmds.addAttr(shape, longName=CSR_ATTR, niceName="Circumsolar Ratio (CSR)",
                      attributeType="double", minValue=0.0, maxValue=MAX_CSR, defaultValue=DEFAULT_CSR)
         cmds.setAttr(shape + "." + CSR_ATTR, keyable=True)
         cmds.setAttr(shape + "." + CSR_ATTR, 0.0)          # plain light: the starting point
+        _normalize(shape)                                  # the angleExtent changes size, not total
         _add_viewport_attr(shape)
         if _has(shape, "lightGroup") and not cmds.getAttr(shape + ".lightGroup"):
             cmds.setAttr(shape + ".lightGroup", LIGHT_GROUP, type="string")
@@ -591,7 +645,7 @@ def remove_sun(sun):
         _keep_total(shape, total_light(d, c, n), 1.0)
         expr = _expression(shape)
         cmds.delete(([expr] if expr else []) + [tf for tf, _ in aureoles(shape)])
-        for a in (CSR_ATTR, VIEWPORT_ATTR):
+        for a in (CSR_ATTR, VIEWPORT_ATTR, SPEC_ATTR):
             if _has(shape, a):
                 cmds.deleteAttr(shape + "." + a)
     finally:
@@ -644,12 +698,12 @@ def shadow_preview(layers, width, height, span, sky=PREVIEW_SKY):
 
 
 # --------------------------------------------------------------------------- #
-#  UI: the Light tab of the pb_renderman window
+#  UI: the Sun & Sky tab of the pb_renderman window
 # --------------------------------------------------------------------------- #
 
 def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
     """
-    Returns the Light tab widget. The Qt modules and the click-to-reset label class
+    Returns the Sun & Sky tab widget. The Qt modules and the click-to-reset label class
     come from pb_renderman.
     """
     import traceback
@@ -801,12 +855,16 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
         def __init__(self, parent=None):
             super(LightTab, self).__init__(parent)
             self._loading = False
-            v = QtWidgets.QVBoxLayout(self)
+            top = QtWidgets.QVBoxLayout(self)
+            top.addWidget(self._build_hdri())
+            sun_box = QtWidgets.QGroupBox("Physically Based Sun")
+            top.addWidget(sun_box, 1)
+            v = QtWidgets.QVBoxLayout(sun_box)
             intro = QtWidgets.QLabel(
-                "<b>Physically Based Sun</b> — a PxrDistantLight with the circumsolar aureole of the "
-                "real sun (Buie sunshape): crisp contact shadows and a long soft tail, instead of the "
-                "even ramp of angleExtent. Aureole lights follow the sun light. RIS and XPU. "
-                "Use a sky without its sun: an HDRI that contains the sun already has its aureole.")
+                "A PxrDistantLight with the circumsolar aureole of the real sun (Buie sunshape): crisp "
+                "contact shadows and a long soft tail, instead of the even ramp of angleExtent. Aureole "
+                "lights follow the sun light. RIS and XPU. Use a sky without its sun: an HDRI that "
+                "contains the sun already has its aureole.")
             intro.setWordWrap(True)
             v.addWidget(intro)
 
@@ -825,7 +883,8 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
 
             brow = QtWidgets.QHBoxLayout()
             self.create_btn = QtWidgets.QPushButton("Create Sun")
-            self.create_btn.setToolTip("New %s with its aureole lights, from the values below." % SUN_NAME)
+            self.create_btn.setToolTip("New %s with its aureole lights, from the values below.\n"
+                                       "One sun per scene: if there is one already, selects it." % SUN_NAME)
             self.create_btn.clicked.connect(lambda *_: self._create(False))
             self.add_btn = QtWidgets.QPushButton("Add Aureole to Selected Light")
             self.add_btn.setToolTip("Turn the selected PxrDistantLight into a sun: renamed %s,\n"
@@ -887,11 +946,12 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             form.addRow(label("Circumsolar ratio:", lambda: self.csr.setValue(DEFAULT_CSR),
                               [self.csr], "%g" % DEFAULT_CSR), crow)
             self.count = QtWidgets.QSpinBox()
-            self.count.setRange(1, MAX_AUREOLES)
+            self.count.setRange(0, MAX_AUREOLES)
             self.count.setValue(AUREOLES)
             self.count.setFixedWidth(90)
-            self.count.setToolTip("Aureole lights, on top of the sun light (1-%d).\n"
-                                  "2 is usually enough; more follows the profile more closely.\n"
+            self.count.setToolTip("Aureole lights, on top of the sun light (0-%d).\n"
+                                  "0: the sun light alone, a plain PxrDistantLight (the CSR has no\n"
+                                  "effect). 2 is usually enough; more follows the profile more closely.\n"
                                   "Cost: about the same rays (one light is picked per sample)." % MAX_AUREOLES)
             form.addRow(label("Aureole lights:", lambda: self.count.setValue(AUREOLES),
                               [self.count], "%d" % AUREOLES), self.count)
@@ -903,6 +963,19 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             self.viewport.toggled.connect(self._viewport)
             form.addRow(label("Viewport:", lambda: self.viewport.setChecked(False), [self.viewport], "off"),
                         self.viewport)
+            self.spec = QtWidgets.QDoubleSpinBox()
+            self.spec.setDecimals(2)
+            self.spec.setRange(0.0, 1.0)
+            self.spec.setSingleStep(0.1)
+            self.spec.setValue(1.0)
+            self.spec.setKeyboardTracking(False)
+            self.spec.setFixedWidth(90)
+            self.spec.setToolTip("Aureole Specular (on the sun light's shape): the aureole lights' specular\n"
+                                 "is the sun's times this. 1: physical (the aureole also shows in the\n"
+                                 "reflections, a soft halo around the sun's highlight). Lower: the aureole\n"
+                                 "keeps softening the shadows but the highlight stays crisp. Not physical.")
+            self.spec.valueChanged.connect(self._spec)
+            form.addRow(label("Aureole specular:", lambda: self.spec.setValue(1.0), [self.spec], "1"), self.spec)
             v.addLayout(form)
 
             self.preview = ShadowPreview()
@@ -913,7 +986,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             v.addWidget(self.table)
             self.status = QtWidgets.QLabel("")
             self.status.setWordWrap(True)
-            v.addWidget(self.status)
+            top.addWidget(self.status)
             note = QtWidgets.QLabel("Edit the sun light as usual (intensity, color, rotation…): the aureole "
                                     "lights follow it through an expression. Don't edit the aureole lights.")
             note.setWordWrap(True)
@@ -949,6 +1022,11 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
         def _preview(self):
             self._show_preset()
             d, c, n = self._values()
+            for w in (self.csr, self.preset):         # no aureole light: the CSR does nothing
+                w.setEnabled(n > 0)
+            has_sun = bool(self.suns.currentText())
+            for w in (self.vis_btn, self.viewport, self.spec):
+                w.setEnabled(has_sun and n > 0)
             self.plot.set_params(d, c, n)
             self.preview.set_params(d, c, n)
             root = self.suns.currentText()
@@ -994,6 +1072,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             except ImportError:              # outside Maya
                 suns, sel = [], None
             current = sel or self.suns.currentText()
+            self._refresh_domes()
             self.suns.blockSignals(True)
             self.suns.clear()
             self.suns.addItems(suns)
@@ -1005,8 +1084,6 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
         def _load(self):
             root = self.suns.currentText()
             self.remove_btn.setEnabled(bool(root))
-            self.vis_btn.setEnabled(bool(root))
-            self.viewport.setEnabled(bool(root))
             if not root:
                 self.status.setText("No sun in the scene: Create Sun, or select a PxrDistantLight "
                                     "and Add Aureole.")
@@ -1021,6 +1098,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                 self.vis_btn.setChecked(visibility_connected(root))
                 shape = _shape(root)
                 self.viewport.setChecked(_has(shape, VIEWPORT_ATTR) and bool(_get(shape + "." + VIEWPORT_ATTR)))
+                self.spec.setValue(_get(shape + "." + SPEC_ATTR) if _has(shape, SPEC_ATTR) else 1.0)
             finally:
                 self._loading = False
             self._preview()
@@ -1036,6 +1114,16 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                         return
                     root = make_sun(light, c, n)
                 else:
+                    existing = list_suns()
+                    if existing:                     # one sun per scene: pick it, don't add one
+                        current = self.suns.currentText()
+                        root = current if current in existing else _short(existing[0])
+                        _cmds().select(root)
+                        self.refresh()
+                        self.suns.setCurrentText(root)
+                        self.status.setText("%s exists: selected. (A second sun: Add Aureole to Selected "
+                                            "Light on another light.)" % root)
+                        return
                     root = create_sun(c, n, diameter=d)
             except Exception as exc:
                 self._error(exc)
@@ -1058,6 +1146,20 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                 return
             self.status.setText("%s: aureole lights %s in the viewport." % (root, "shown" if on else "hidden"))
 
+        def _spec(self, value):
+            root = self.suns.currentText()
+            if self._loading or not root or not is_sun(root):
+                return
+            shape = _shape(root)
+            try:
+                if _add_spec_attr(shape):               # older sun: rebuild the expression with it
+                    _set_aureole_count(shape, sun_settings(shape)[2])
+                _cmds().setAttr(shape + "." + SPEC_ATTR, float(value))
+            except Exception as exc:
+                self._error(exc)
+                return
+            self.status.setText("%s: aureole specular %.2f." % (root, value))
+
         def _visibility(self, on):
             root = self.suns.currentText()
             if self._loading or not root or not is_sun(root):
@@ -1069,6 +1171,152 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                 return
             self.status.setText("%s: aureole visibility %s." % (root, "connected to the sun" if on
                                                                   else "free (not connected)"))
+
+        # -- sun from an HDRI --
+        def _build_hdri(self):
+            box = QtWidgets.QGroupBox("Sun from HDRI")
+            g = QtWidgets.QGridLayout(box)
+            intro = QtWidgets.QLabel(
+                "Takes the sun out of a dome's HDRI and gives it back as a Physically Based Sun: aimed at "
+                "it, with its energy, color and circumsolar ratio. The dome switches to a copy of the "
+                "HDRI without the sun (<i>_nosun.exr</i>, the original is never changed): same total "
+                "light, but a real shadow edge and a sun you can aim, tint or dim. Needs an unclipped HDRI.")
+            intro.setWordWrap(True)
+            g.addWidget(intro, 0, 0, 1, 3)
+            self.domes = QtWidgets.QComboBox()
+            self.domes.setToolTip("PxrDomeLights of the scene")
+            g.addWidget(QtWidgets.QLabel("Dome:"), 1, 0)
+            g.addWidget(self.domes, 1, 1)
+            self.extract_btn = QtWidgets.QPushButton("Extract Sun")
+            self.extract_btn.setToolTip(
+                "Take the sun out of the dome's HDRI and give it back as a sun light:\n"
+                " - writes <hdri>_nosun.exr next to the HDRI (the original is never changed)\n"
+                "   and points the dome to it;\n"
+                " - creates a PxrDistant_sun aimed at the sun, with the same energy (the dome's\n"
+                "   intensity, exposure and color included), its color and its circumsolar ratio.\n"
+                "Same total light as before. Needs an unclipped HDRI.")
+            self.extract_btn.clicked.connect(lambda *_: self._extract())
+            g.addWidget(self.extract_btn, 1, 2)
+            self.measured = QtWidgets.QCheckBox("Use the measured circumsolar ratio")
+            self.measured.setChecked(True)
+            self.measured.setToolTip("On: the CSR measured in the HDRI (around the disk / total).\n"
+                                     "Off: the Circumsolar ratio set above.")
+            g.addWidget(self.measured, 2, 1, 1, 2)
+            g.setColumnStretch(1, 1)
+            return box
+
+        def _hdri_module(self):
+            try:
+                from . import pb_hdri
+            except ImportError:            # outside the package
+                import pb_hdri
+            return pb_hdri
+
+        def _refresh_domes(self):
+            try:
+                domes = self._hdri_module().list_domes()
+            except ImportError:
+                domes = []
+            current = self.domes.currentText()
+            self.domes.clear()
+            self.domes.addItems(domes)
+            if current in domes:
+                self.domes.setCurrentText(current)
+            self.extract_btn.setEnabled(bool(domes))
+
+        def _ask(self, title, text, choices):
+            """Question box: returns the label of the button clicked, or None (Cancel / Esc)."""
+            box = QtWidgets.QMessageBox(self)
+            box.setIcon(QtWidgets.QMessageBox.Warning)
+            box.setWindowTitle(title)
+            box.setText(text)
+            buttons = {}
+            for i, label in enumerate(choices):
+                btn = box.addButton(label, QtWidgets.QMessageBox.AcceptRole)
+                buttons[btn] = label
+                if i == 0:
+                    box.setDefaultButton(btn)
+            box.setEscapeButton(box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole))
+            box.exec_() if hasattr(box, "exec_") else box.exec()
+            return buttons.get(box.clickedButton())
+
+        def _extract(self):
+            dome = self.domes.currentText()
+            if not dome:
+                self.status.setText("No PxrDomeLight in the scene.")
+                return
+            hdri = self._hdri_module()
+            try:
+                info = hdri.scene_check(dome)
+            except Exception as exc:
+                self._error(exc)
+                return
+            kw = {}
+            base = os.path.basename
+            # 1. the dome already shows a sky without its sun
+            if info["using_nosun"]:
+                if not info["original"]:
+                    self.status.setText("%s already shows %s, and its original HDRI is not next to it: "
+                                        "nothing to measure the sun from." % (dome, base(info["texture"])))
+                    return
+                if self._ask("Sun already extracted",
+                             "%s already shows %s: its sun was extracted before.\n\n"
+                             "Measure the sun again from the original %s (the sky file is rewritten)?"
+                             % (dome, base(info["texture"]), base(info["original"])),
+                             ["Re-extract from the original"]) is None:
+                    return
+            # 2. a sky without sun is already next to the HDRI
+            elif info["nosun_exists"]:
+                choice = self._ask("Sky without sun already exists",
+                                   "%s already exists next to the HDRI.\n\n"
+                                   "Overwrite: extract again and rewrite it.\n"
+                                   "Reuse: keep that file (the sun is still measured from the HDRI)."
+                                   % base(info["nosun"]), ["Overwrite", "Reuse it"])
+                if choice is None:
+                    return
+                kw["reuse_nosun"] = choice == "Reuse it"
+            # 3. a Physically Based Sun is already in the scene
+            if info["suns"]:
+                current = self.suns.currentText() if self.suns.currentText() in info["suns"] else info["suns"][0]
+                choice = self._ask("A sun already exists",
+                                   "The scene already has a Physically Based Sun: %s.\n\n"
+                                   "Update %s: aim it at the HDRI's sun and give it its energy.\n"
+                                   "Create a new sun: the scene will have two suns."
+                                   % (", ".join(info["suns"]), current),
+                                   ["Update %s" % current, "Create a new sun"])
+                if choice is None:
+                    return
+                if choice.startswith("Update"):
+                    kw["sun"] = current
+            # 4. other distant lights would add a second sun
+            if info["lights"]:
+                choice = self._ask("Other distant lights",
+                                   "Visible PxrDistantLight(s): %s.\n\n"
+                                   "With the HDRI's sun as a light, they would add light on top: "
+                                   "hide them (they are kept, only hidden)?" % ", ".join(info["lights"]),
+                                   ["Hide them", "Keep them"])
+                if choice is None:
+                    return
+                if choice == "Hide them":
+                    kw["hide"] = info["lights"]
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+            try:
+                sun, m = hdri.extract_from_dome(
+                    dome, use_measured_csr=self.measured.isChecked(), csr=self.csr.value(),
+                    aureole_lights=self.count.value(), **kw)
+            except Exception as exc:
+                self._error(exc)
+                return
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+            root = _short(sun)
+            self.refresh()
+            self.suns.setCurrentText(root)
+            self.status.setText("%s %s %s; %s now uses %s.%s%s%s" % (
+                m.summary(), root, "updated" if kw.get("sun") else "created", dome,
+                os.path.basename(m.output), " Hidden: %s." % ", ".join(kw["hide"]) if kw.get("hide") else "",
+                " Check the HDRI: its sun looks clipped, the sun light is too dim." if m.clipped else "",
+                (" " + m.half_note()) if m.half_note() else ""))
 
         def _remove(self):
             root = self.suns.currentText()

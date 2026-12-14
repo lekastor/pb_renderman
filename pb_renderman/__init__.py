@@ -28,8 +28,10 @@ def show(reload=True):
     except Exception:
         pass
     if reload:
-        from . import pb_sun
+        from . import pb_sun, pb_hdri, pb_atmo
         importlib.reload(pb_sun)          # before core, which imports it
+        importlib.reload(pb_hdri)
+        importlib.reload(pb_atmo)
         core = importlib.reload(core)
     _window = core.show()
     return _window
