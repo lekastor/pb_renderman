@@ -99,6 +99,35 @@ Click an option's name to reset it to its default value (or right-click the name
 
 **Help** menu: the *User Guide* (F1), links to MyLibrary, the Physically Based website and GitHub, and *About* (version, credits, license).
 
+## How materials are mapped
+
+**Opaque dielectrics**: `diffuseColor` from the database color, Primary Specular in GGX with physical Fresnel and the database IOR.
+
+**Metals**: Primary Specular with physical Fresnel and per-channel complex IOR (n, k) in the scene's color space. When the database n, k do not match the material color (tinted variants such as anodized aluminum), n, k are derived from color + edge tint with Gulbrandsen's inverse mapping.
+
+**Transmissive materials** (glass, water, liquids, plastics, gems): the Glass lobe only, for refraction *and* reflection. The Primary Specular is left untouched and the diffuse color is not changed. The tint comes from the interior:
+- `extinction` from the database volume coefficients, or from color + transmission depth (Beer–Lambert, `σ = −ln(color) / depth`)
+- `ssAlbedo` and `g` (the interior *g0* parameter) from the database scattering and anisotropy
+- `multiScatter` enabled whenever the single-scatter albedo is above 0
+
+**Subsurface**: `subsurfaceColor` from the color, `subsurfaceDmfp` / `subsurfaceDmfpColor` from the database radius. Skin uses a Directionality of 0.8. Whenever subsurface is on (`subsurfaceGain` > 0, database materials and MyLibrary presets alike), *Resolve Self Intersections* is enabled.
+
+**Thin film** (soap bubble, pearl, anodized titanium): Iridescence lobe in Physical mode with the database thickness. PxrSurface has no film IOR, so its face gain is set to the film's normal-incidence reflectance `((n − 1) / (n + 1))²`.
+
+### Color space conversion
+
+The database provides ACEScg and linear sRGB values for most colors and metals. When only sRGB exists, colors go through the Bradford sRGB → ACEScg matrix. Volume coefficients are never put through that matrix: extinction is converted through transmittance and albedo through the multiple-scattering diffuse reflectance, which are the quantities you actually see.
+
+### Overrides
+
+Three settings at the top of the script hold per-material overrides:
+```python
+SSS_DIRECTIONALITY  = {"Skin": 0.8}                    # by name prefix
+FORCE_ISOTROPIC     = ("Blood", "Coffee")              # by name prefix
+THIN_FILM_OVERRIDES = {"Titanium (Anodized)": 300.0}   # nm, by exact name
+```
+Blood and coffee are always rendered non-directional: they are dense and strongly forward-scattering (blood: g ≈ 0.99, about 900 scattering events per cm), so directional mode needs far too many light bounces to be usable.
+
 ## Light tab: Physically Based Sun
 
 `PxrDistantLight`'s *angleExtent* turns the sun into a uniform disk, so every shadow gets the same even penumbra ramp. The real sun is surrounded by the **circumsolar aureole**, light scattered by aerosols within a few degrees of the disk: real shadows have a crisp core and a long, soft tail.
@@ -138,35 +167,6 @@ sun = pb_sun.create_sun(csr=0.15)                # or pb_sun.make_sun("sunLight1
 pb_sun.update_sun(sun, csr=0.3, aureole_lights=3)   # same total light
 pb_sun.remove_sun(sun)
 ```
-
-## How materials are mapped
-
-**Opaque dielectrics**: `diffuseColor` from the database color, Primary Specular in GGX with physical Fresnel and the database IOR.
-
-**Metals**: Primary Specular with physical Fresnel and per-channel complex IOR (n, k) in the scene's color space. When the database n, k do not match the material color (tinted variants such as anodized aluminum), n, k are derived from color + edge tint with Gulbrandsen's inverse mapping.
-
-**Transmissive materials** (glass, water, liquids, plastics, gems): the Glass lobe only, for refraction *and* reflection. The Primary Specular is left untouched and the diffuse color is not changed. The tint comes from the interior:
-- `extinction` from the database volume coefficients, or from color + transmission depth (Beer–Lambert, `σ = −ln(color) / depth`)
-- `ssAlbedo` and `g` (the interior *g0* parameter) from the database scattering and anisotropy
-- `multiScatter` enabled whenever the single-scatter albedo is above 0
-
-**Subsurface**: `subsurfaceColor` from the color, `subsurfaceDmfp` / `subsurfaceDmfpColor` from the database radius. Skin uses a Directionality of 0.8. Whenever subsurface is on (`subsurfaceGain` > 0, database materials and MyLibrary presets alike), *Resolve Self Intersections* is enabled.
-
-**Thin film** (soap bubble, pearl, anodized titanium): Iridescence lobe in Physical mode with the database thickness. PxrSurface has no film IOR, so its face gain is set to the film's normal-incidence reflectance `((n − 1) / (n + 1))²`.
-
-### Color space conversion
-
-The database provides ACEScg and linear sRGB values for most colors and metals. When only sRGB exists, colors go through the Bradford sRGB → ACEScg matrix. Volume coefficients are never put through that matrix: extinction is converted through transmittance and albedo through the multiple-scattering diffuse reflectance, which are the quantities you actually see.
-
-### Overrides
-
-Three settings at the top of the script hold per-material overrides:
-```python
-SSS_DIRECTIONALITY  = {"Skin": 0.8}                    # by name prefix
-FORCE_ISOTROPIC     = ("Blood", "Coffee")              # by name prefix
-THIN_FILM_OVERRIDES = {"Titanium (Anodized)": 300.0}   # nm, by exact name
-```
-Blood and coffee are always rendered non-directional: they are dense and strongly forward-scattering (blood: g ≈ 0.99, about 900 scattering events per cm), so directional mode needs far too many light bounces to be usable.
 
 ## Known limitations
 
