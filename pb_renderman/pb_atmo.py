@@ -621,7 +621,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             # in Maya: the attribute editor's own swatch (click: the small color picker, live, color
             # managed), built when the tab shows; the button is the fallback
             self.color_holder = QtWidgets.QWidget()
-            self.color_holder.setFixedWidth(220)
+            self.color_holder.setFixedWidth(100)      # the width of the number fields: same column
             hl = QtWidgets.QHBoxLayout(self.color_holder)
             hl.setContentsMargins(0, 0, 0, 0)
             hl.setObjectName("pbAtmoColorLayout")
@@ -851,8 +851,11 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                     if not parent:
                         raise RuntimeError("the tab is not in a Maya window")
                     cmds.setParent(parent)
-                    self._maya_color = cmds.attrColorSliderGrp(attribute=plug, label="", showButton=False,
-                                                               columnWidth3=(1, 70, 140))
+                    self._maya_color = cmds.attrColorSliderGrp(attribute=plug, label="", showButton=False)
+                    # the swatch only, in the column of the number fields: no label, no slider
+                    cmds.attrColorSliderGrp(self._maya_color, edit=True,
+                                            columnWidth=[(1, 0), (2, 100), (3, 0)],
+                                            columnAttach=[(1, "both", 0), (2, "both", 0), (3, "both", 0)])
                 else:
                     cmds.attrColorSliderGrp(self._maya_color, edit=True, attribute=plug)
                 if self._color_job and cmds.scriptJob(exists=self._color_job):
