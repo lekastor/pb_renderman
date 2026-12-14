@@ -4,7 +4,9 @@
 
 Browse the [Physically Based](https://physicallybased.info) material database from inside Maya and set up a `PxrSurface` from measured values in one click: metals with real complex IOR, glass and liquids with Beer–Lambert interior absorption, scattering media, skin subsurface and thin-film iridescence. Everything is converted to your scene's rendering space (ACEScg or linear sRGB).
 
-Author: **Julien Duval** · Version **1.1.0** · License **MIT** · [Download](https://github.com/lekastor/pb_renderman/releases/latest) · [Changelog](CHANGELOG.md)
+Two more tabs light the scene: **Sun & Sky**, a sun with the real circumsolar aureole (soft shadow tails) that can also be extracted from an HDRI, and **Atmosphere**, a haze or fog volume set by the visibility distance.
+
+Author: **Julien Duval** · Version **1.3.0** · License **MIT** · [Download](https://github.com/lekastor/pb_renderman/releases/latest) · [Changelog](CHANGELOG.md)
 
 ![Stanford dragons shaded with Physically Based for RenderMan: skin, honey, blue plastic, glass, gold, soap bubbles and reference balls](docs/images/render_sample.jpg)
 
@@ -17,7 +19,7 @@ Author: **Julien Duval** · Version **1.1.0** · License **MIT** · [Download](h
 ## Requirements
 
 - Maya 2022 or later (Python 3, PySide2 or PySide6)
-- RenderMan for Maya 24 or later (developed and tested with 27.2). *Render Thumbnail* uses the Preset Browser's internals, which RenderMan may change between versions: if a version breaks it, the error says so and the rest of the tool keeps working.
+- RenderMan for Maya 24 or later (developed and tested with 27.2, 27.3 and 28.0). *Render Thumbnail* uses the Preset Browser's internals, which RenderMan may change between versions: if a version breaks it, the error says so and the rest of the tool keeps working.
 - Internet access on first launch (the database is then cached for a week)
 
 ## Installation
@@ -32,7 +34,9 @@ Author: **Julien Duval** · Version **1.1.0** · License **MIT** · [Download](h
      pb_renderman/
        __init__.py
        pb_renderman.py
-       pb_sun.py      (Light tab: Physically Based Sun)
+       pb_sun.py      (Sun & Sky tab: Physically Based Sun)
+       pb_hdri.py     (Sun & Sky tab: sun from HDRI)
+       pb_atmo.py     (Atmosphere tab: fog volume)
        README.txt
        pb_renderman.png, pb_renderman_150.png, pb_renderman_200.png, pb_renderman.svg   (icon)
        presets/   (shared presets, copied into MyLibrary at launch)
@@ -128,31 +132,33 @@ THIN_FILM_OVERRIDES = {"Titanium (Anodized)": 300.0}   # nm, by exact name
 ```
 Blood and coffee are always rendered non-directional: they are dense and strongly forward-scattering (blood: g ≈ 0.99, about 900 scattering events per cm), so directional mode needs far too many light bounces to be usable.
 
-## Light tab: Physically Based Sun
+## Sun & Sky tab: Physically Based Sun and sun from HDRI
 
 `PxrDistantLight`'s *angleExtent* turns the sun into a uniform disk, so every shadow gets the same even penumbra ramp. The real sun is surrounded by the **circumsolar aureole**, light scattered by aerosols within a few degrees of the disk: real shadows have a crisp core and a long, soft tail.
 
 ![Shadow of a dragon rendered in RenderMan as the circumsolar ratio increases: the contact stays crisp, the edge gets a long soft tail](docs/images/sun_aureole.gif)
 
-The **Light** tab creates a sun that follows the Buie sunshape (Buie, Monger & Dey, *Solar Energy* 74, 2003), driven by a single value, the **circumsolar ratio** (CSR, the share of the sun's energy in the aureole): 0.02–0.05 for a clear sky, 0.1–0.2 hazy, 0.3–0.4 very hazy. At 0 it is a plain `PxrDistantLight`.
+The **Sun & Sky** tab is for outdoor lighting: a sky (HDRI on a dome) and a sun light. It creates a sun that follows the Buie sunshape (Buie, Monger & Dey, *Solar Energy* 74, 2003), driven by a single value, the **circumsolar ratio** (CSR, the share of the sun's energy in the aureole): 0.02–0.05 for a clear sky, 0.1–0.2 hazy, 0.3–0.4 very hazy. At 0 it is a plain `PxrDistantLight`.
 
-![The Light tab in Maya](docs/images/ui_light.png)
+![The Sun & Sky tab in Maya](docs/images/ui_sun_sky.png)
 
 **Create a sun**
-- **Create Sun** makes `PxrDistant_sun` (light group `sun`) with its aureole lights. Or select a `PxrDistantLight` and **Add Aureole to Selected Light**: it is renamed `PxrDistant_sun`, keeps its own light group if it has one, and its intensity is lowered by the aureole's share so that the total light does not change. **Remove Aureole** gives a plain `PxrDistantLight` back, with the same total light.
+- **Create Sun** makes `PxrDistant_sun` (light group `sun`) with its aureole lights, in `sun_grp`; one sun per scene: if there is one already, it selects it. Or select a `PxrDistantLight` and **Add Aureole to Selected Light**: it is renamed `PxrDistant_sun`, keeps its own light group if it has one, and its intensity is lowered by the aureole's share so that the total light does not change. **Remove Aureole** gives a plain `PxrDistantLight` back, with the same total light.
 - The sun light stays an ordinary `PxrDistantLight` that you edit as usual (rotation, intensity, color...). Its shape gets two extra attributes, also in the channel box: **Circumsolar Ratio** and **Aureole Viewport Visibility**.
 
 **Settings** (applied at once to the sun picked in the menu)
 - **Sun diameter**: the sun light's angleExtent; the aureole scales with it.
 - **Circumsolar ratio**: presets from *Very clear* (0.02) to *Extreme* (0.8), or any value up to 0.8 (applied on Enter). Above 0.4 is beyond Buie's measurements, for art direction. Changed in the tab, the sun's intensity is adjusted to keep the total light; changed in the channel box, it is not.
-- **Aureole lights**: 1 to 5 (2 by default); more lights follow the profile more closely.
+- **Aureole lights**: 0 to 5 (2 by default); more lights follow the profile more closely. 0 leaves the sun light alone, a plain `PxrDistantLight` (for example to keep only the sun extracted from an HDRI).
 - **Connect Visibility** (on by default): hiding the sun light hides its aureole lights. Off: hide them on their own, e.g. to compare with the plain sun.
 - **Show aureole lights in the viewport** (off by default): drives the *LOD Visibility* of the aureole light shapes; they render either way.
 
 **How it works**
-- The aureole lights (`PxrDistant_aureole1`, `PxrDistant_aureole2`...) follow the sun light through connections only: a parent constraint (orientation), the visibility, and one expression (`PxrDistant_sun_pbSunExpression`) that sets their angleExtent and intensity from the Buie profile in closed form and copies the other settings. Nothing to run before a render, batch and farm included. Don't edit the aureole lights.
+- The aureole lights (`PxrDistant_aureole1`, `PxrDistant_aureole2`...) follow the sun light through connections only: a parent constraint (orientation), the visibility, and one expression (`PxrDistant_sun_pbSunExpression`) that sets their angleExtent and intensity from the Buie profile in closed form and copies the other settings. Nothing to run before a render, batch and farm included. Don't edit the aureole lights. **Aureole specular** (0-1, on the sun light's shape, default 1): the aureole lights' specular is the sun's times it; lower it to keep the soft shadows but a crisp highlight (not physical). The sun is **normalized** (*Normalize* on): changing its angleExtent or the diameter changes the size of the sun, not the total light (a converted light keeps its look: its intensity is converted). The sun and its aureole lights sit in `sun_grp` (a light already in a group keeps it, and the aureole lights join it).
 - **RIS and XPU.** XPU loads no custom C++ lights, hence stock lights. RenderMan picks one light per light sample, so the stack costs about the same rays as one light; the softer penumbra itself needs a few more samples to clean up.
 - Use a sky **without** its sun: an HDRI that contains the sun already contains its aureole.
+
+**Sun from HDRI**: pick a `PxrDomeLight` and **Extract Sun**. The tool finds the sun in the dome's HDRI, measures its direction, color, energy and circumsolar ratio against the sky around it, writes `<hdri>_nosun.exr` next to the HDRI (the disk and the aureole replaced by the surrounding sky; the original is never changed) and points the dome to it. It then creates a `PxrDistant_sun` aimed at the sun with the same energy, the dome's intensity, exposure and color included: the total light does not change, but the sun now has a real shadow edge and can be aimed, tinted or dimmed on its own. The replaced region reaches past the lens flare (star spikes, glare), found automatically (3.5 to 12 degrees), and the sky is rebuilt from its border with the gentle brightening towards the sun that it has outside. Before anything changes, Extract Sun warns and asks when the dome already shows a `_nosun` sky (re-extract from the original), when a `_nosun` file already exists (overwrite or reuse it), when the scene already has a Physically Based Sun (update it or create another one) and when other visible PxrDistantLights would add a second sun (hide them or keep them). Needs an unclipped HDRI (a clipped sun is detected and reported). Note: RenderMan's texture conversion stores HDRIs in half float, which clamps values above 65504; a bright sun loses energy there (0.6 stop on qwantani_noon_4k). The tool measures the full sun from the EXR and says how much the original dome was missing; the `_nosun` sky has no such peak. Images go through `rmanoiiotool`, shipped with RenderMan; only the region around the sun is read at full resolution.
 
 **Preview and graph**: the shadow of an edge rising from the ground (contact on the left, far on the right), and the light received across a shadow edge, in stops, against a plain `PxrDistantLight`.
 
@@ -166,6 +172,28 @@ from pb_renderman import pb_sun
 sun = pb_sun.create_sun(csr=0.15)                # or pb_sun.make_sun("sunLight1", csr=0.15)
 pb_sun.update_sun(sun, csr=0.3, aureole_lights=3)   # same total light
 pb_sun.remove_sun(sun)
+```
+
+## Atmosphere tab: fog volume
+
+The **Atmosphere** tab puts a fog volume around the scene: a RenderMan volume box (the `renderBox` that RfM's *Create Volume Box* makes) with a homogeneous `PxrVolume`, so RIS and XPU. **Create Atmosphere** fits it around the visible geometry and the renderable cameras (the camera must be inside); **Fit to Scene** fits it again. The **scene scale** says what one Maya centimeter stands for: *Real scale* for a scene modeled at true size, presets from 1 mm (miniature) to 10 m, or *Custom*. It is lit by your lights and the dome: the sky light gives distant haze its blue.
+
+![Haze in the dragon scene, Outdoor haze](docs/images/atmosphere.jpg)
+
+![The Atmosphere tab in Maya](docs/images/ui_atmosphere.png)
+
+- **Outdoor haze**, physically based. Set the **visibility** in real kilometers, as a weather report gives it (presets from *Very clear* 50 km to *Fog* 200 m). The extinction follows Koschmieder's law, σ = 3.912 / V (at V a black object keeps 2 % of its contrast), written to the `PxrVolume`'s *Density Float* per scene unit. The tab shows how much contrast the fog takes across the box: at true scale a 50 m set in 10 km haze loses about 2 %, hard to see. To exaggerate, lower the visibility: the number tells you how much.
+- **Interior dense fog**, set by eye: RenderMan's own **Extinction Distance**, the distance at which the fog reaches full opacity, in real meters (presets *Light* 50 m to *Very dense* 3 m). Pixar lists lights inside a homogeneous single-scattering volume as not shadowed correctly in XPU: check in RIS.
+- **Fog color** (albedo, with presets from white fog to smoke), **anisotropy** (presets from *Isotropic* 0 to *Fog, mist* 0.85, and *Fog, two lobes*: 0.8 forward plus -0.3 backward at 20 %, so the fog stays lit with the light behind the camera; 0.7 outdoor, 0.4 interior by default) and **multiple scattering** (softer, much slower) are the `PxrVolume`'s own.
+
+The `PxrVolume` gets plain values, no input connection: for constant fog, Pixar recommends setting only its parameters (a connected density is rendered as a heterogeneous volume). The tab stores its settings on the box's shape and writes them to the `PxrVolume` when you change them. Keep the box out of RfM's volume aggregate sets (multiple scattering only): the tab warns if it is in one, or if something is connected to the density.
+
+From a script:
+```python
+from pb_renderman import pb_atmo
+fog = pb_atmo.create_atmosphere(visibility_km=5.0)
+pb_atmo.update_atmosphere(fog, mode=pb_atmo.INTERIOR, extinction_m=8.0)
+pb_atmo.fit_to_scene(fog)
 ```
 
 ## Known limitations

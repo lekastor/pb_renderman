@@ -10,14 +10,14 @@ absorption, scattering media, skin subsurface and thin-film iridescence.
 Everything is converted to your scene's rendering space (ACEScg or linear sRGB).
 
 Author:   Julien Duval
-Version:  1.2.0
+Version:  1.3.0
 License:  MIT
 
 
 REQUIREMENTS
 ------------
 - Maya 2022 or later (Python 3, PySide2 or PySide6)
-- RenderMan for Maya 24 or later (developed and tested with 27.2).
+- RenderMan for Maya 24 or later (developed and tested with 27.2, 27.3 and 28.0).
   Render Thumbnail uses the Preset Browser's internals, which RenderMan
   may change between versions: if a version breaks it, the error says so
   and the rest of the tool keeps working.
@@ -36,7 +36,9 @@ INSTALLATION
        pb_renderman\
          __init__.py
          pb_renderman.py
-         pb_sun.py      (Light tab: Physically Based Sun)
+         pb_sun.py      (Sun & Sky tab: Physically Based Sun)
+         pb_hdri.py     (Sun & Sky tab: sun from HDRI)
+         pb_atmo.py     (Atmosphere tab: fog volume)
          README.txt
          pb_renderman.png, pb_renderman_150.png,
          pb_renderman_200.png, pb_renderman.svg      (icon)

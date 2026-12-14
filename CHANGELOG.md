@@ -2,6 +2,20 @@
 
 All notable changes to Physically Based for RenderMan.
 
+## [1.3.0] - 2026-12-14
+
+### Added
+- **Sun from HDRI** (Sun & Sky tab): **Extract Sun** takes the sun out of a dome's HDRI (`<hdri>_nosun.exr`, the original is never changed) and gives it back as a `PxrDistant_sun` aimed at it, with the same energy, its color and its measured circumsolar ratio. Clipped suns are detected, and so is the sun energy that RenderMan's half-float `.tex` would clamp. 0 aureole lights allowed (the sun light alone). The tab shows Sun from HDRI first, then the Physically Based Sun, each with a short explanation. Warnings and choices when the dome already shows a `_nosun` sky, when the `_nosun` file exists, when a sun already exists (update it) or when other distant lights are visible (hide them). New module `pb_hdri.py`, tests in `tests/test_pb_hdri.py`.
+- **Sun & Sky**: the sun and its aureole lights are created in a `sun_grp` (a light already in a group keeps it, and the aureole lights join it).
+- **Sun & Sky**: suns are normalized (*Normalize* on, reference 0.53°), so the angleExtent changes the size, not the total light. A converted light keeps its look (intensity converted); Extract Sun sets the normalized intensity.
+- **Sun & Sky**: **Aureole specular** (0-1, attribute on the sun light's shape and field in the tab): the aureole lights' specular is the sun's times it, for a crisp highlight with the same soft shadows.
+- **Sun & Sky**: **Create Sun** selects the scene's sun when there is one already, instead of adding a second one.
+- Number fields take the decimal point (numpad included) and the comma, whatever the system language (a French Windows refused the point).
+- **Atmosphere** tab: a fog volume around the scene (RenderMan volume box, homogeneous `PxrVolume`, RIS and XPU). *Outdoor haze* is set by the visibility distance (Koschmieder) and the scene scale, and shows the contrast lost across the box. *Interior dense fog* is set by eye with the PxrVolume's Extinction Distance. Plain values on the PxrVolume, no connection (homogeneous). **Create Atmosphere**, **Fit to Scene**, scene scale presets (1 mm to 10 m, custom), fog color and anisotropy presets (including a two-lobe fog: primary and secondary anisotropy, lobe blend), multiple scattering. New module `pb_atmo.py`, tests in `tests/test_pb_atmo.py`.
+
+### Changed
+- The **Light** tab is now **Sun & Sky**: outdoor lighting, a sky on a dome and a sun light.
+
 ## [1.2.0] - 2026-12-14
 
 ### Added
