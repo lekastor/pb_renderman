@@ -84,6 +84,11 @@ import threading
 import time
 
 try:
+    from . import pb_sun                 # Light tab: Physically Based Sun
+except ImportError:  # pragma: no cover  (pb_renderman.py run outside its package)
+    import pb_sun
+
+try:
     from urllib.request import Request, urlopen
 except ImportError:  # pragma: no cover
     from urllib2 import Request, urlopen
@@ -1748,7 +1753,7 @@ and assign it to the selected objects / faces.</li>
 <p>Each action is one undo step. Attributes connected to textures are never overwritten.</p>
 
 <h3>Options</h3>
-<p>Right-click an option (its name or its control) to reset it to its default value.</p>
+<p>Click an option's name to reset it to its default value (or right-click the name or the control).</p>
 <table border="0" cellspacing="0" cellpadding="3">
 <tr><td><b>Color space</b></td><td>Detected from Maya's rendering space (ACEScg or linear sRGB).</td></tr>
 <tr><td><b>Specular roughness</b></td><td>Primary Specular roughness (default %(rough)g, glass 0.001).</td></tr>
@@ -1786,6 +1791,35 @@ several in a row; Esc cancels. <b>Draft quality</b>: faster, noisier thumbnails.
 <li>Deleted presets and categories go to the <code>_trash</code> subfolder and can be restored.</li>
 <li><b>Shared presets</b>: the presets by Julien Duval shipped in the tool's <code>presets</code> folder are copied into
 MyLibrary at launch. Your changes are never overwritten, and a shared preset you delete does not come back.</li>
+</ul>
+
+<h3>Light tab: Physically Based Sun</h3>
+<p>PxrDistantLight's <i>angleExtent</i> makes the sun a uniform disk: the penumbra is an even ramp.
+The real sun is surrounded by the circumsolar aureole, so its shadows have a crisp core and a long
+soft tail. The sun of this tab follows the Buie sunshape, set by one value, the
+<b>circumsolar ratio</b> (CSR, share of the energy in the aureole): 0.02-0.05 clear sky,
+0.1-0.2 hazy, 0.3-0.4 very hazy. 0 gives a plain PxrDistantLight.</p>
+<ul>
+<li><b>Create Sun</b> (<code>PxrDistant_sun</code>), or select a PxrDistantLight and <b>Add Aureole to Selected
+Light</b> (renamed <code>PxrDistant_sun</code>, intensity lowered: same total light). <b>Remove Aureole</b> undoes it.</li>
+<li>The sun light stays an ordinary PxrDistantLight that you edit as usual (rotation, intensity, color...).
+It gets one extra attribute, <b>Circumsolar Ratio</b>, also in its channel box.</li>
+<li>Aureole lights (<code>PxrDistant_aureole1</code>, <code>PxrDistant_aureole2</code>..., 1 to 5, 2 by default)
+follow it through connections only: a parent constraint, the visibility, and one expression for angleExtent,
+intensity and the other settings. Nothing to run before a render. Don't edit them.</li>
+<li>Diameter, CSR (presets from <i>Very clear</i> to <i>Extreme</i>; above 0.4 is beyond Buie's measurements,
+for art direction) and number of aureole lights apply at once to the sun picked in the menu, and the sun's
+intensity is adjusted to keep the total light. The CSR changed in the channel box does not adjust it.</li>
+<li><b>Connect Visibility</b> (on by default): hiding the sun light hides its aureole lights. Off: hide them on
+their own, e.g. to compare with the plain sun. Any CSR from 0 to 0.8 can be typed (applied on Enter). <b>Aureole Viewport Visibility</b> (sun light's shape,
+off by default) (checkbox <i>Show aureole lights in the viewport</i>) drives the LOD Visibility of the aureole light shapes:
+out of the viewport, still rendered. Light group: <code>sun</code> on all the lights (a converted light
+keeps its own group if it has one).</li>
+<li>The preview shows the shadow of an edge rising from the ground (contact on the left, far on the right).</li>
+<li>Stock PxrDistantLights, so RIS and XPU (which loads no custom C++ lights). One light is picked per light sample:
+about the same rays as one light; the softer penumbra needs a few more samples to clean up.</li>
+<li>The graph shows the light across a shadow edge, in stops: gray = plain PxrDistantLight, orange = this sun.</li>
+<li>Use a sky without its sun: an HDRI that contains the sun already has its aureole.</li>
 </ul>
 
 <h3>Tips and limitations</h3>
@@ -1910,10 +1944,23 @@ if QtWidgets is not None:
         _reset_menu([cb], lambda: cb.setChecked(default), "on" if default else "off")
 
     class _ResetLabel(QtWidgets.QLabel):
-        """Form label: right-click it (or its control) to reset the control to its default value."""
+        """
+        Form label: click it to reset its control to the default value (right-click it,
+        or its control, for the same as a menu entry).
+        """
         def __init__(self, text, reset_fn, controls=(), default_text="", parent=None):
             super(_ResetLabel, self).__init__(text, parent)
+            self._reset_fn = reset_fn
             _reset_menu([self] + list(controls), reset_fn, default_text)
+            self.setCursor(QtCore.Qt.PointingHandCursor)
+            self.setToolTip("Click: reset to default value" + (" (%s)" % default_text if default_text else ""))
+
+        def mousePressEvent(self, event):
+            if event.button() == QtCore.Qt.LeftButton:
+                self._reset_fn()
+                event.accept()
+                return
+            super(_ResetLabel, self).mousePressEvent(event)
 
     class PBWindow(QtWidgets.QDialog):
         def __init__(self, parent=None):
@@ -1921,7 +1968,7 @@ if QtWidgets is not None:
             self.setObjectName(WINDOW_OBJECT)
             self.setWindowTitle("%s  v%s — %s" % (TOOL_NAME, __version__, __author__))
             self.setWindowFlags(self.windowFlags() | QtCore.Qt.Window)
-            self.resize(720, 520)
+            self.resize(720, 560)
             icon = QtGui.QIcon()
             for suffix in ("", "_150", "_200"):
                 if icon_path(suffix):
@@ -1945,8 +1992,13 @@ if QtWidgets is not None:
 
         # -- UI --
         def _build(self):
-            lay = QtWidgets.QHBoxLayout(self)
-            lay.setMenuBar(self._build_menu())
+            outer = QtWidgets.QVBoxLayout(self)
+            outer.setMenuBar(self._build_menu())
+            self.tabs = QtWidgets.QTabWidget()
+            outer.addWidget(self.tabs)
+            materials = QtWidgets.QWidget()
+            lay = QtWidgets.QHBoxLayout(materials)
+            self.tabs.addTab(materials, "Materials")
 
             left = QtWidgets.QVBoxLayout()
             self.search = QtWidgets.QLineEdit()
@@ -2136,6 +2188,11 @@ if QtWidgets is not None:
             self.status = QtWidgets.QLabel("")
             right.addWidget(self.status)
             lay.addLayout(right, 1)
+            try:
+                self.light_tab = pb_sun.build_tab(QtCore, QtGui, QtWidgets, _ResetLabel)
+                self.tabs.addTab(self.light_tab, "Light")
+            except Exception as exc:          # the Materials tab keeps working
+                print("[PB] Light tab not available: %s" % exc)
 
         # -- Help menu --
         def _build_menu(self):

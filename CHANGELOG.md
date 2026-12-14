@@ -2,6 +2,16 @@
 
 All notable changes to Physically Based for RenderMan.
 
+## [Unreleased]
+
+### Added
+- **Light** tab: **Physically Based Sun**, a sun with the circumsolar aureole of the real sun (Buie sunshape, one *circumsolar ratio* setting), for a natural shadow edge instead of the even ramp of `angleExtent`. The sun is an ordinary `PxrDistantLight` (`PxrDistant_sun`) with two extra attributes, followed by 1 to 5 aureole lights (`PxrDistant_aureole1`, ..., 2 by default) through a parent constraint and one expression: stock lights, so RIS and XPU. Create a sun or add the aureole to a selected light; diameter, CSR and number of aureole lights apply at once (same total light). CSR presets from *Very clear* to *Extreme*. Light group `sun` on all the lights; *Aureole Viewport Visibility* attribute and checkbox (LOD Visibility of the aureole light shapes, off by default). *Connect Visibility* toggle. A shadow preview and a graph (with legend) against a plain distant light. New module `pb_sun.py`.
+- Click an option's name to reset it to its default value.
+- `tests/test_pb_sun.py`: tests of the sunshape math, outside Maya.
+
+### Changed
+- The window has two tabs, **Materials** and **Light**.
+
 ## [1.1.0] - 2026-11-24
 
 ### Added

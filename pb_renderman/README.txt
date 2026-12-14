@@ -36,6 +36,7 @@ INSTALLATION
        pb_renderman\
          __init__.py
          pb_renderman.py
+         pb_sun.py      (Light tab: Physically Based Sun)
          README.txt
          pb_renderman.png, pb_renderman_150.png,
          pb_renderman_200.png, pb_renderman.svg      (icon)
