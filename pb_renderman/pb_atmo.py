@@ -234,6 +234,10 @@ def _clean_old(shape, mat):
                 found = True
     if found:
         cmds.setAttr(mat + ".shadowDensityMultiplier", 1.0)
+    for attr in ("fogAmount", "lightPenetration"):          # its settings, no longer used
+        if _has(shape, attr):
+            cmds.deleteAttr(shape + "." + attr)
+            found = True
     return found
 
 
@@ -272,37 +276,24 @@ def _measure_span(shape):
 
 
 def scene_bounds(exclude=()):
-    """World bounding box (UI units) of the visible geometry and renderable cameras, or None."""
+    """World bounding box (UI units) of the visible geometry and the render cameras, or None.
+    Render cameras: the renderable ones; Maya's startup cameras (persp...) only when no other
+    camera renders, so a far viewport camera does not blow the box up."""
     cmds = _cmds()
-    lo, hi = [float("inf")] * 3, [float("-inf")] * 3
-    found = False
     skip = set(_short(e) for e in exclude)
-    for shape in cmds.ls(type=list(_GEOMETRY), long=True, noIntermediate=True) or []:
-        tf = _transform(shape)
-        if _short(tf) in skip or not _visible(shape):
-            continue
-        bb = cmds.exactWorldBoundingBox(shape)
-        for i in range(3):
-            lo[i], hi[i] = min(lo[i], bb[i]), max(hi[i], bb[i + 3])
-        found = True
-    for cam in cmds.ls(type="camera", long=True) or []:
-        if cmds.getAttr(cam + ".renderable"):
-            p = cmds.xform(_transform(cam), query=True, worldSpace=True, translation=True)
-            for i in range(3):
-                lo[i], hi[i] = min(lo[i], p[i]), max(hi[i], p[i])
-            found = True
-    return (lo, hi) if found else None
-
-
-def _visible(dag):
-    """False if the node or one of its parents is hidden."""
-    cmds = _cmds()
-    parts = cmds.ls(dag, long=True)[0].split("|")
-    for i in range(len(parts), 1, -1):
-        node = "|".join(parts[:i])
-        if _has(node, "visibility") and not cmds.getAttr(node + ".visibility"):
-            return False
-    return True
+    shapes = [s for s in cmds.ls(type=list(_GEOMETRY), long=True, visible=True, noIntermediate=True) or []
+              if _short(_transform(s)) not in skip]
+    points = []
+    if shapes:
+        bb = cmds.exactWorldBoundingBox(shapes)                     # one call: the union
+        points += [bb[:3], bb[3:]]
+    cams = [c for c in cmds.ls(type="camera", long=True) or [] if cmds.getAttr(c + ".renderable")]
+    own = [c for c in cams if not cmds.camera(c, query=True, startupCamera=True)]
+    for cam in own or cams:
+        points.append(cmds.xform(_transform(cam), query=True, worldSpace=True, translation=True))
+    if not points:
+        return None
+    return [min(p[i] for p in points) for i in range(3)], [max(p[i] for p in points) for i in range(3)]
 
 
 def fit_to_scene(node, padding=FIT_PADDING):
@@ -499,7 +490,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             intro = QtWidgets.QLabel(
                 "A fog volume around the scene: a RenderMan volume box with a homogeneous PxrVolume "
                 "(RIS and XPU). Outdoor haze is set by the visibility distance, physically based. "
-                "Interior dense fog is set by eye, relative to the room. Lit by your lights and the dome "
+                "Interior dense fog is set by eye, with RenderMan's extinction distance. Lit by your lights and the dome "
                 "(sky light gives distant haze its blue).")
             intro.setWordWrap(True)
             v.addWidget(intro)
@@ -518,13 +509,14 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
 
             brow = QtWidgets.QHBoxLayout()
             self.create_btn = QtWidgets.QPushButton("Create Atmosphere")
-            self.create_btn.setToolTip("New %s around the scene (visible geometry and renderable\n"
+            self.create_btn.setToolTip("New %s around the scene (visible geometry and render\n"
                                        "cameras), from the values below." % ATMO_NAME)
             self.create_btn.clicked.connect(lambda *_: self._create())
             self.fit_btn = QtWidgets.QPushButton("Fit to Scene")
-            self.fit_btn.setToolTip("Place and scale the box around the visible geometry and the renderable\n"
-                                    "cameras (%d %% margin). The camera must be inside for the fog to\n"
-                                    "start at the lens." % round(FIT_PADDING * 100))
+            self.fit_btn.setToolTip("Place and scale the box around the visible geometry and the render\n"
+                                    "cameras (%d %% margin): the camera must be inside for the fog to start\n"
+                                    "at the lens. The renderable cameras count; persp, top... only when no\n"
+                                    "other camera is renderable." % round(FIT_PADDING * 100))
             self.fit_btn.clicked.connect(lambda *_: self._fit())
             self.select_btn = QtWidgets.QPushButton("Select")
             self.select_btn.setToolTip("Select the box (move or scale it by hand; the density follows).")
@@ -539,7 +531,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             for m in MODES:
                 self.mode.addItem(m)
             self.mode.setToolTip("Outdoor haze: physically based, set by the visibility distance.\n"
-                                 "Interior dense fog: set by eye, relative to the room (not physical).")
+                                 "Interior dense fog: set by eye, with RenderMan's extinction distance.")
             form.addRow(label("Mode:", lambda: self.mode.setCurrentIndex(OUTDOOR), [self.mode],
                               MODES[OUTDOOR]), self.mode)
             v.addLayout(form)
@@ -722,6 +714,8 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             return None
 
         def _preview(self):
+            if self._loading:                 # _load previews once at the end
+                return
             mode = self.mode.currentIndex()
             self.outdoor.setVisible(mode == OUTDOOR)
             self.interior.setVisible(mode == INTERIOR)

@@ -569,6 +569,8 @@ def _normalize(shape):
     cmds = _cmds()
     if not _has(shape, "areaNormalize") or cmds.getAttr(shape + ".areaNormalize"):
         return
+    if cmds.listConnections(shape + ".intensity", source=True, destination=False):
+        return                         # driven or animated intensity: can't convert, leave it as is
     angle = cmds.getAttr(shape + ".angleExtent")
     cmds.setAttr(shape + ".areaNormalize", 1)
     if _has(shape, "sphericalAreaNormalization"):

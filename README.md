@@ -176,7 +176,7 @@ pb_sun.remove_sun(sun)
 
 ## Atmosphere tab: fog volume
 
-The **Atmosphere** tab puts a fog volume around the scene: a RenderMan volume box (the `renderBox` that RfM's *Create Volume Box* makes) with a homogeneous `PxrVolume`, so RIS and XPU. **Create Atmosphere** fits it around the visible geometry and the renderable cameras (the camera must be inside); **Fit to Scene** fits it again. The **scene scale** says what one Maya centimeter stands for: *Real scale* for a scene modeled at true size, presets from 1 mm (miniature) to 10 m, or *Custom*. It is lit by your lights and the dome: the sky light gives distant haze its blue.
+The **Atmosphere** tab puts a fog volume around the scene: a RenderMan volume box (the `renderBox` that RfM's *Create Volume Box* makes) with a homogeneous `PxrVolume`, so RIS and XPU. **Create Atmosphere** fits it around the visible geometry and the renderable cameras (the camera must be inside; Maya's *persp*, *top*... count only when no other camera is renderable); **Fit to Scene** fits it again. The **scene scale** says what one Maya centimeter stands for: *Real scale* for a scene modeled at true size, presets from 1 mm (miniature) to 10 m, or *Custom*. It is lit by your lights and the dome: the sky light gives distant haze its blue.
 
 ![Haze in the dragon scene, Outdoor haze](docs/images/atmosphere.jpg)
 
