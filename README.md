@@ -180,6 +180,8 @@ The **Atmosphere** tab puts a fog volume around the scene: a RenderMan volume bo
 
 ![Haze in the dragon scene](docs/images/atmosphere.jpg)
 
+![Fog in a kitchen: sun beams through the windows](docs/images/atmosphere_indoor.jpg)
+
 ![The Atmosphere tab in Maya](docs/images/ui_atmosphere.png)
 
 - **Visibility**, physically based, from a smoky room to a clear sky: the distance where a black object keeps 2 % of its contrast, as a weather report gives it. Type it in meters or kilometers (`200`, `200 m`, `1.5 km`) or pick a preset, from *Very dense fog* 5 m to *Very clear* 50 km. The extinction follows Koschmieder's law, σ = 3.912 / V, written to the `PxrVolume`'s *Density Float* per scene unit.
