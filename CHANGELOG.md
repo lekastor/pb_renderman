@@ -2,12 +2,16 @@
 
 All notable changes to Physically Based for RenderMan.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-14
 
 ### Added
-- **Light** tab: **Physically Based Sun**, a sun with the circumsolar aureole of the real sun (Buie sunshape, one *circumsolar ratio* setting), for a natural shadow edge instead of the even ramp of `angleExtent`. The sun is an ordinary `PxrDistantLight` (`PxrDistant_sun`) with two extra attributes, followed by 1 to 5 aureole lights (`PxrDistant_aureole1`, ..., 2 by default) through a parent constraint and one expression: stock lights, so RIS and XPU. Create a sun or add the aureole to a selected light; diameter, CSR and number of aureole lights apply at once (same total light). CSR presets from *Very clear* to *Extreme*. Light group `sun` on all the lights; *Aureole Viewport Visibility* attribute and checkbox (LOD Visibility of the aureole light shapes, off by default). *Connect Visibility* toggle. A shadow preview and a graph (with legend) against a plain distant light. New module `pb_sun.py`.
+- **Light** tab: **Physically Based Sun**, a sun with the circumsolar aureole of the real sun, for a natural shadow edge (crisp contact, long soft tail) instead of the even ramp of `angleExtent`. The profile follows the Buie sunshape, set by the *circumsolar ratio* (presets *Very clear* 0.02 to *Extreme* 0.8).
+  - The sun is an ordinary `PxrDistantLight` (`PxrDistant_sun`) followed by 1 to 5 aureole lights (`PxrDistant_aureole1`..., 2 by default) through connections only: parent constraint, visibility and one expression. Stock lights, so RIS and XPU; nothing to run before a render.
+  - **Create Sun**, **Add Aureole to Selected Light**, **Remove Aureole**. Diameter, CSR and number of aureole lights apply at once, with the same total light.
+  - Light group `sun`, **Connect Visibility**, *Aureole Viewport Visibility* (LOD Visibility of the aureole light shapes, off by default).
+  - Shadow preview and graph in stops (with legend) against a plain `PxrDistantLight`.
+  - New module `pb_sun.py`; `tests/test_pb_sun.py` tests the sunshape math outside Maya.
 - Click an option's name to reset it to its default value.
-- `tests/test_pb_sun.py`: tests of the sunshape math, outside Maya.
 
 ### Changed
 - The window has two tabs, **Materials** and **Light**.
