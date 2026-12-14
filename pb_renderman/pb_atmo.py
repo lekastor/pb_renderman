@@ -214,6 +214,8 @@ def _add_attrs(shape):
         if not _has(shape, attr):
             cmds.addAttr(shape, longName=attr, niceName=nice, attributeType="double",
                          minValue=lo, defaultValue=default)
+        elif (cmds.attributeQuery(attr, node=shape, minimum=True) or [lo])[0] > lo:
+            cmds.addAttr(shape + "." + attr, edit=True, minValue=lo)     # earlier version: 10 m
     if not _has(shape, SPAN_ATTR):
         cmds.addAttr(shape, longName=SPAN_ATTR, attributeType="double", defaultValue=1.0, hidden=True)
     if not _has(shape, MAT_ATTR):
