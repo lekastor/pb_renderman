@@ -10,7 +10,7 @@ absorption, scattering media, skin subsurface and thin-film iridescence.
 Everything is converted to your scene's rendering space (ACEScg or linear sRGB).
 
 Author:   Julien Duval
-Version:  1.1.0
+Version:  1.2.0
 License:  MIT
 
 
@@ -36,6 +36,7 @@ INSTALLATION
        pb_renderman\
          __init__.py
          pb_renderman.py
+         pb_sun.py      (Light tab: Physically Based Sun)
          README.txt
          pb_renderman.png, pb_renderman_150.png,
          pb_renderman_200.png, pb_renderman.svg      (icon)

@@ -32,6 +32,7 @@ Author: **Julien Duval** · Version **1.1.0** · License **MIT** · [Download](h
      pb_renderman/
        __init__.py
        pb_renderman.py
+       pb_sun.py      (Light tab: Physically Based Sun)
        README.txt
        pb_renderman.png, pb_renderman_150.png, pb_renderman_200.png, pb_renderman.svg   (icon)
        presets/   (shared presets, copied into MyLibrary at launch)
@@ -94,7 +95,7 @@ What was installed is tracked in `physicallybased_MyLibrary\.pb_shared_presets.j
 | Non-directional (faster SSS / Glass Single Scatter) | off | Replaces directional scattering by isotropic scattering: reduced scattering with `g` = 0 in the glass interior, Directionality 0 for subsurface and single scatter. Similar look, much faster. Also applies to MyLibrary presets (the files are not changed). |
 | Reset other attributes to defaults | on | *Apply* only: resets every unconnected attribute to its default before applying. |
 
-Right-click an option (its name or its control) to reset it to its default value.
+Click an option's name to reset it to its default value (or right-click the name or the control).
 
 **Help** menu: the *User Guide* (F1), links to MyLibrary, the Physically Based website and GitHub, and *About* (version, credits, license).
 
@@ -126,6 +127,46 @@ FORCE_ISOTROPIC     = ("Blood", "Coffee")              # by name prefix
 THIN_FILM_OVERRIDES = {"Titanium (Anodized)": 300.0}   # nm, by exact name
 ```
 Blood and coffee are always rendered non-directional: they are dense and strongly forward-scattering (blood: g ≈ 0.99, about 900 scattering events per cm), so directional mode needs far too many light bounces to be usable.
+
+## Light tab: Physically Based Sun
+
+`PxrDistantLight`'s *angleExtent* turns the sun into a uniform disk, so every shadow gets the same even penumbra ramp. The real sun is surrounded by the **circumsolar aureole**, light scattered by aerosols within a few degrees of the disk: real shadows have a crisp core and a long, soft tail.
+
+![Shadow of a dragon rendered in RenderMan as the circumsolar ratio increases: the contact stays crisp, the edge gets a long soft tail](docs/images/sun_aureole.gif)
+
+The **Light** tab creates a sun that follows the Buie sunshape (Buie, Monger & Dey, *Solar Energy* 74, 2003), driven by a single value, the **circumsolar ratio** (CSR, the share of the sun's energy in the aureole): 0.02–0.05 for a clear sky, 0.1–0.2 hazy, 0.3–0.4 very hazy. At 0 it is a plain `PxrDistantLight`.
+
+![The Light tab in Maya](docs/images/ui_light.png)
+
+**Create a sun**
+- **Create Sun** makes `PxrDistant_sun` (light group `sun`) with its aureole lights. Or select a `PxrDistantLight` and **Add Aureole to Selected Light**: it is renamed `PxrDistant_sun`, keeps its own light group if it has one, and its intensity is lowered by the aureole's share so that the total light does not change. **Remove Aureole** gives a plain `PxrDistantLight` back, with the same total light.
+- The sun light stays an ordinary `PxrDistantLight` that you edit as usual (rotation, intensity, color...). Its shape gets two extra attributes, also in the channel box: **Circumsolar Ratio** and **Aureole Viewport Visibility**.
+
+**Settings** (applied at once to the sun picked in the menu)
+- **Sun diameter**: the sun light's angleExtent; the aureole scales with it.
+- **Circumsolar ratio**: presets from *Very clear* (0.02) to *Extreme* (0.8), or any value up to 0.8 (applied on Enter). Above 0.4 is beyond Buie's measurements, for art direction. Changed in the tab, the sun's intensity is adjusted to keep the total light; changed in the channel box, it is not.
+- **Aureole lights**: 1 to 5 (2 by default); more lights follow the profile more closely.
+- **Connect Visibility** (on by default): hiding the sun light hides its aureole lights. Off: hide them on their own, e.g. to compare with the plain sun.
+- **Show aureole lights in the viewport** (off by default): drives the *LOD Visibility* of the aureole light shapes; they render either way.
+
+**How it works**
+- The aureole lights (`PxrDistant_aureole1`, `PxrDistant_aureole2`...) follow the sun light through connections only: a parent constraint (orientation), the visibility, and one expression (`PxrDistant_sun_pbSunExpression`) that sets their angleExtent and intensity from the Buie profile in closed form and copies the other settings. Nothing to run before a render, batch and farm included. Don't edit the aureole lights.
+- **RIS and XPU.** XPU loads no custom C++ lights, hence stock lights. RenderMan picks one light per light sample, so the stack costs about the same rays as one light; the softer penumbra itself needs a few more samples to clean up.
+- Use a sky **without** its sun: an HDRI that contains the sun already contains its aureole.
+
+**Preview and graph**: the shadow of an edge rising from the ground (contact on the left, far on the right), and the light received across a shadow edge, in stops, against a plain `PxrDistantLight`.
+
+![Shadow of an edge rising from the ground: a plain PxrDistantLight, then the sun with a growing circumsolar ratio](docs/images/sun_shadow_preview.png)
+
+![Light received across a shadow edge, in stops: a plain PxrDistantLight drops at once, the sun keeps a long soft tail](docs/images/sun_profile.png)
+
+From a script:
+```python
+from pb_renderman import pb_sun
+sun = pb_sun.create_sun(csr=0.15)                # or pb_sun.make_sun("sunLight1", csr=0.15)
+pb_sun.update_sun(sun, csr=0.3, aureole_lights=3)   # same total light
+pb_sun.remove_sun(sun)
+```
 
 ## Known limitations
 
