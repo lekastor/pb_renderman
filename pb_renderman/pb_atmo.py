@@ -618,6 +618,17 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
                                       "the light scattered, not absorbed). Haze and fog: near white. Smoke: darker.")
             self.color_btn.clicked.connect(self._pick_color)
             crow = QtWidgets.QHBoxLayout()
+            # in Maya: the attribute editor's own swatch (click: the small color picker, live, color
+            # managed), built when the tab shows; the button is the fallback
+            self.color_holder = QtWidgets.QWidget()
+            self.color_holder.setFixedWidth(220)
+            hl = QtWidgets.QHBoxLayout(self.color_holder)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.setObjectName("pbAtmoColorLayout")
+            self.color_holder.hide()
+            self._maya_color = None           # attrColorSliderGrp name
+            self._color_job = None            # scriptJob following the color
+            crow.addWidget(self.color_holder)
             crow.addWidget(self.color_btn)
             self.color_preset = QtWidgets.QComboBox()
             self.color_preset.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
@@ -821,6 +832,52 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             if apply:
                 self._changed(albedo=self.albedo)
 
+        def _attach_maya_color(self):
+            """Maya's color slider on the PxrVolume's Diffuse Color, or the button if not possible."""
+            root = self.volumes.currentText()
+            try:
+                from maya import cmds, OpenMayaUI
+                mat = material(root) if root and is_atmosphere(root) else None
+                if not mat:
+                    raise LookupError("no atmosphere")
+                plug = mat + ".diffuseColor"
+                if not (self._maya_color and cmds.attrColorSliderGrp(self._maya_color, exists=True)):
+                    try:
+                        import shiboken6 as shiboken
+                    except ImportError:
+                        import shiboken2 as shiboken
+                    lay = self.color_holder.layout()
+                    parent = OpenMayaUI.MQtUtil.fullName(int(shiboken.getCppPointer(lay)[0]))
+                    if not parent:
+                        raise RuntimeError("the tab is not in a Maya window")
+                    cmds.setParent(parent)
+                    self._maya_color = cmds.attrColorSliderGrp(attribute=plug, label="", showButton=False,
+                                                               columnWidth3=(1, 70, 140))
+                else:
+                    cmds.attrColorSliderGrp(self._maya_color, edit=True, attribute=plug)
+                if self._color_job and cmds.scriptJob(exists=self._color_job):
+                    cmds.scriptJob(kill=self._color_job, force=True)
+                self._color_job = cmds.scriptJob(attributeChange=[plug, self._color_from_scene],
+                                                 parent=self._maya_color)
+                self.color_holder.show()
+                self.color_btn.hide()
+            except ImportError:
+                pass                              # outside Maya: the button
+            except Exception as exc:
+                if not isinstance(exc, LookupError):
+                    print("[PB] Atmosphere: Maya color slider not available (%s), using the button." % exc)
+                self.color_holder.hide()
+                self.color_btn.show()
+
+        def _color_from_scene(self):
+            """The color was changed in Maya's picker: follow it (presets, preview)."""
+            root = self.volumes.currentText()
+            mat = material(root) if root and is_atmosphere(root) else None
+            if mat and not self._loading:
+                c = _cmds().getAttr(mat + ".diffuseColor")
+                self._set_color(c[0] if isinstance(c, list) else c)
+                self._preview()
+
         def _pick_color(self):
             """Maya's color editor (color managed, values in the rendering space, like the
             attribute editor); Qt's dialog outside Maya."""
@@ -923,6 +980,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
         def _load(self):
             root = self.volumes.currentText()
             if not root:
+                self._attach_maya_color()
                 self._preview()
                 return
             try:
@@ -945,6 +1003,7 @@ def build_tab(QtCore, QtGui, QtWidgets, reset_label=None):
             finally:
                 self._loading = False
             self.status.setText(" ".join(warnings(root)))
+            self._attach_maya_color()
             self._preview()
 
         def showEvent(self, event):
